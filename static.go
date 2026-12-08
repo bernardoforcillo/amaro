@@ -77,12 +77,12 @@ func StaticHandler(config StaticConfig) Handler {
 			}
 		}
 
-		// Clean path
-		filepath = path.Clean(filepath)
-		if filepath == "." || filepath == "/" {
-			filepath = ""
+		// Clean the path into an fs.FS name: no leading slash, and "." for
+		// the root directory (fs.FS rejects the empty name).
+		filepath = strings.TrimPrefix(path.Clean("/"+filepath), "/")
+		if filepath == "" {
+			filepath = "."
 		}
-		filepath = strings.TrimPrefix(filepath, "/")
 
 		// Try to open file
 		f, err := config.Root.Open(filepath)

@@ -1,10 +1,10 @@
 package amaro
 
 import (
-	"fmt"
 	"html/template"
+	"log"
 	"net/http"
-	"runtime"
+	"runtime/debug"
 	"strings"
 )
 
@@ -27,8 +27,8 @@ func WithHTMLDebug(enabled bool) RecoveryOption {
 }
 
 // Recovery returns a middleware that recovers from panics in later
-// middlewares and the handler. It prints the panic value and the stack
-// trace (up to 4 KiB) to standard output and responds 500 with the body
+// middlewares and the handler. It logs the panic value and the full stack
+// trace with the standard log package and responds 500 with the body
 // "Internal Server Error" (or a debug page with WithHTMLDebug); the request
 // then counts as handled and no error reaches the ErrorHandler.
 //
@@ -47,11 +47,9 @@ func Recovery(opts ...RecoveryOption) Middleware {
 		return func(c *Context) error {
 			defer func() {
 				if err := recover(); err != nil {
-					stack := make([]byte, 4096)
-					n := runtime.Stack(stack, false)
-					stackTrace := string(stack[:n])
+					stackTrace := string(debug.Stack())
 
-					fmt.Printf("panic: %v\nStack trace:\n%s\n", err, stackTrace)
+					log.Printf("amaro: panic recovered: %v\n%s", err, stackTrace)
 
 					if cfg.htmlDebug {
 						c.HTML(http.StatusInternalServerError, renderDebugPage(err, stackTrace))

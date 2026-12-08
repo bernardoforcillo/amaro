@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -78,11 +79,13 @@ const DefaultMaxBodyBytes = 4 << 20 // 4 MiB
 // removes the limit. The default is DefaultMaxBodyBytes.
 //
 // A request whose Content-Length already exceeds n is refused with 413
-// Request Entity Too Large before any middleware or handler runs: the
-// ErrorHandler is called with ErrRequestTooLarge and the connection is
-// marked to close. Otherwise the body is wrapped with http.MaxBytesReader,
-// so reading past n fails; the Bind methods report that as a 413
-// *HTTPError.
+// Request Entity Too Large before routing and before any route handler or
+// route middleware runs: the App middlewares (see App.Use) see
+// ErrRequestTooLarge returned from the chain, so CORS and logging
+// middlewares still apply, and the ErrorHandler then receives it with code
+// 413. The connection is marked to close. In every case the body is wrapped
+// with http.MaxBytesReader, so reading past n fails; the Bind methods report
+// that as a 413 *HTTPError.
 func WithMaxBodyBytes(n int64) AppOption {
 	return func(app *App) {
 		app.maxBodyBytes = n
@@ -95,7 +98,7 @@ func WithMaxBodyBytes(n int64) AppOption {
 //
 // Register routes and middlewares before serving. The middleware chain is
 // built once, on the first request (or the first call to Server, Run or
-// RunTLS); Use calls after that have no effect. Routes can still be added
+// RunTLS); Use panics after that. Routes can still be added
 // later if the Router supports it (routers.TrieRouter does). An App is safe
 // for concurrent use by multiple goroutines once it is serving.
 type App struct {
@@ -104,6 +107,7 @@ type App struct {
 	pool         *sync.Pool
 	handler      Handler
 	once         sync.Once
+	started      atomic.Bool // set when the middleware chain is built
 	errorHandler ErrorHandler
 	serverConfig ServerConfig
 	maxBodyBytes int64
@@ -195,8 +199,13 @@ func WithH2C() AppOption {
 // them, inside the matched route.
 //
 // New installs Recovery as the first middleware. Call Use before the App
-// starts serving; middlewares added after the first request are ignored.
+// starts serving: the chain is built once, on the first request or the
+// first call to Server, Run or RunTLS, and Use panics after that rather
+// than silently adding a middleware that would never run.
 func (a *App) Use(middleware Middleware) {
+	if a.started.Load() {
+		panic("amaro: Use called after the app started serving; register middlewares before serving")
+	}
 	a.middlewares = append(a.middlewares, middleware)
 }
 
@@ -489,23 +498,25 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer a.pool.Put(ctx)
 
 	if a.maxBodyBytes > 0 && r.Body != nil && r.Body != http.NoBody {
-		if r.ContentLength > a.maxBodyBytes {
-			// Declared too large: refuse before reading any of it.
-			w.Header().Set("Connection", "close")
-			a.errorHandler(ctx, ErrRequestTooLarge, http.StatusRequestEntityTooLarge)
-			return
-		}
+		// A body declared too large is refused in dispatch, inside the
+		// middleware chain; the reader cap also guards middlewares that
+		// read the body before that.
 		r.Body = http.MaxBytesReader(w, r.Body, a.maxBodyBytes)
 	}
 
 	if err := a.handler(ctx); err != nil {
-		a.errorHandler(ctx, err, http.StatusInternalServerError)
+		code := http.StatusInternalServerError
+		if err == ErrRequestTooLarge {
+			code = http.StatusRequestEntityTooLarge
+		}
+		a.errorHandler(ctx, err, code)
 		return
 	}
 }
 
 func (a *App) setup() {
 	a.once.Do(func() {
+		a.started.Store(true)
 		// Compile the global middlewares with the router handler (dispatch)
 		// This ensures that global middlewares run even if the route is not found
 		a.handler = Compile(a.dispatch, a.middlewares...)
@@ -513,6 +524,13 @@ func (a *App) setup() {
 }
 
 func (a *App) dispatch(c *Context) error {
+	if a.maxBodyBytes > 0 && c.Request.ContentLength > a.maxBodyBytes {
+		// Declared too large: refuse before reading any of it. Returning the
+		// error lets the App middlewares (CORS, logging) see the 413.
+		c.Writer.Header().Set("Connection", "close")
+		return ErrRequestTooLarge
+	}
+
 	// Pass ctx to Find so it can populate params without allocation
 	route, err := a.router.Find(c.Request.Method, c.Request.URL.Path, c)
 	if err != nil {
