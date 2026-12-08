@@ -21,17 +21,26 @@ func NewGroup(prefix string, router Router) *Group {
 	}
 }
 
-// Use adds a middleware to the group.
-// These middlewares are applied to all routes registered in this group.
+// Use adds a middleware to the group. It applies to routes registered on
+// the group (and on groups created from it) after this call, so call Use
+// before registering routes.
 func (g *Group) Use(middleware Middleware) {
 	g.middlewares = append(g.middlewares, middleware)
 }
 
+// Add registers a route under the group's prefix. The group's middlewares
+// run first, then the route's own.
 func (g *Group) Add(method, path string, handler Handler, middlewares ...Middleware) error {
 	var fullPath strings.Builder
 	fullPath.Grow(len(g.prefix) + len(path)) // Pre-allocate capacity
 	fullPath.WriteString(g.prefix)
 	fullPath.WriteString(path)
+
+	if len(g.middlewares) > 0 {
+		combined := make([]Middleware, 0, len(g.middlewares)+len(middlewares))
+		combined = append(combined, g.middlewares...)
+		middlewares = append(combined, middlewares...)
+	}
 	return g.router.Add(method, fullPath.String(), handler, middlewares...)
 }
 
@@ -102,8 +111,12 @@ func (g *Group) Mount(path string, handler http.Handler) error {
 	return g.Any(wildcardPath, h)
 }
 
+// Group creates a sub-group. It inherits the middlewares g has now; later
+// Use calls on either group do not affect the other.
 func (g *Group) Group(prefix string) *Group {
-	return NewGroup(g.prefix+prefix, g.router)
+	sub := NewGroup(g.prefix+prefix, g.router)
+	sub.middlewares = append(sub.middlewares, g.middlewares...)
+	return sub
 }
 
 func (g *Group) Find(method, path string) (*Route, error) {
