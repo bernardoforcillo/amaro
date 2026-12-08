@@ -138,9 +138,11 @@ app.Use(middlewares.CORS(middlewares.CORSConfig{
     AllowCredentials: true,
 }))
 
-// Cache responses
+// Cache public pages (addons/cache). Requests with cookies or an
+// Authorization header, and responses that set cookies, are never cached.
 store := cache.NewMemoryCache()
-app.GET("/cached-data", middlewares.CachePage(store, 5*time.Minute), handler)
+defer store.Close()
+app.GET("/cached-data", handler, cache.CachePage(store, 5*time.Minute))
 ```
 
 ## 📖 Cookbook

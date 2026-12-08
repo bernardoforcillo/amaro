@@ -42,6 +42,7 @@ func TestFrontendAndAPI(t *testing.T) {
 	var script string
 	for _, path := range []string{"/", "/about"} {
 		req, _ := http.NewRequest("GET", srv.URL+path, nil)
+		req.Header.Set("Accept", "text/html") // a browser page load
 		resp, body := fetch(t, req)
 		if resp.StatusCode != 200 || !strings.Contains(body, `<div id="root">`) {
 			t.Fatalf("%s: got %d %q", path, resp.StatusCode, body)

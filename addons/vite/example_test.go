@@ -37,13 +37,22 @@ func ExampleRegister() {
 		"/assets/missing.js",    // a missing file: a real 404
 	} {
 		w := httptest.NewRecorder()
-		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html") // as a browser page load
+		app.ServeHTTP(w, req)
 		fmt.Printf("%-22s %d %q\n", path, w.Code, w.Header().Get("Cache-Control"))
 	}
+
+	// fetch() and API clients do not ask for HTML, so a mistyped API path
+	// gets a 404 rather than the app shell.
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/typo", nil))
+	fmt.Printf("%-22s %d\n", "/api/typo (fetch)", w.Code)
 	// Output:
 	// /api/hello             200 ""
 	// /                      200 "no-cache"
 	// /users/42              200 "no-cache"
 	// /assets/index-B1x2.js  200 "public, max-age=31536000, immutable"
 	// /assets/missing.js     404 ""
+	// /api/typo (fetch)      404
 }

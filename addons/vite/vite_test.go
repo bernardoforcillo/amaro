@@ -33,10 +33,53 @@ func newApp(t *testing.T, cfg vite.Config) *amaro.App {
 	return app
 }
 
+// browserAccept is the Accept header browsers send on page loads.
+const browserAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+// get requests path as a browser navigation would.
 func get(app *amaro.App, path string) *httptest.ResponseRecorder {
+	return getAccept(app, path, browserAccept)
+}
+
+func getAccept(app *amaro.App, path, accept string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	app.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+	req := httptest.NewRequest("GET", path, nil)
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	app.ServeHTTP(w, req)
 	return w
+}
+
+// Unknown paths get the app only on page loads. API clients and fetch get a
+// 404, even though, with backtracking, the router hands an unmatched
+// /api/... path to the frontend's catch-all.
+func TestFallbackOnlyForPageLoads(t *testing.T) {
+	app := newApp(t, vite.Config{Dist: dist})
+	cases := []struct {
+		path, accept string
+		want         int
+	}{
+		{"/about", browserAccept, 200},
+		{"/about", "text/html", 200},
+		{"/about", "", 404},
+		{"/about", "*/*", 404},
+		{"/about", "text/html;q=0, */*", 404},
+		{"/api/typo", "*/*", 404},
+		{"/api/typo", "application/json", 404},
+		{"/api/hello", "*/*", 200},         // real API routes are unaffected
+		{"/", "*/*", 200},                  // the root always serves the app
+		{"/assets/index-B1x2.js", "", 200}, // so do real files
+	}
+	for _, tc := range cases {
+		w := getAccept(app, tc.path, tc.accept)
+		if w.Code != tc.want {
+			t.Errorf("%s (Accept %q): got %d, want %d", tc.path, tc.accept, w.Code, tc.want)
+		}
+		if tc.want == 404 && strings.Contains(w.Body.String(), "<!doctype") {
+			t.Errorf("%s (Accept %q): 404 carried the app's HTML", tc.path, tc.accept)
+		}
+	}
 }
 
 func TestServesBuild(t *testing.T) {
@@ -67,7 +110,7 @@ func TestServesBuild(t *testing.T) {
 
 func TestMissingFilesAre404(t *testing.T) {
 	app := newApp(t, vite.Config{Dist: dist})
-	for _, p := range []string{"/assets/missing.js", "/robots.txt", "/api/typo"} {
+	for _, p := range []string{"/assets/missing.js", "/robots.txt"} {
 		if w := get(app, p); w.Code != 404 || strings.Contains(w.Body.String(), "<!doctype") {
 			t.Errorf("%s: got %d %q, want a plain 404", p, w.Code, w.Body.String())
 		}
