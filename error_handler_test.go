@@ -24,8 +24,14 @@ func TestErrorHandler(t *testing.T) {
 		if w.Code != http.StatusNotFound {
 			t.Errorf("Expected 404, got %d", w.Code)
 		}
-		if w.Body.String() != "method not found\n" && w.Body.String() != "not found\n" {
-			t.Errorf("Expected 'method not found' or 'not found', got '%s'", w.Body.String())
+		if w.Body.String() != "Not Found\n" {
+			t.Errorf("Expected 'Not Found', got '%s'", w.Body.String())
+		}
+		if ct := w.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+			t.Errorf("Expected plain-text Content-Type, got %q", ct)
+		}
+		if w.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("Expected X-Content-Type-Options: nosniff")
 		}
 	})
 

@@ -108,31 +108,38 @@ func NewContext(w http.ResponseWriter, r *http.Request, options ...ContextOption
 	return ctx
 }
 
+// String writes s as the response body with the given status code.
 func (c *Context) String(statusCode int, s string) error {
 	c.Writer.WriteHeader(statusCode)
-	_, err := c.Writer.Write([]byte(s))
+	_, err := io.WriteString(c.Writer, s)
 	return err
 }
 
-func (c *Context) JSON(statusCode int, v interface{}) error {
-	c.Writer.Header().Set("Content-Type", "application/json")
-	c.Writer.WriteHeader(statusCode)
-	// Assuming you have a JSON encoder function
-	err := json.NewEncoder(c.Writer).Encode(v)
-	if err != nil {
+// JSON encodes v as the response body with the given status code. v is
+// encoded before anything is written, so an encoding error leaves the
+// response untouched for the error handler.
+func (c *Context) JSON(statusCode int, v any) error {
+	jb := jsonPool.Get().(*jsonBuffer)
+	jb.buf.Reset()
+	if err := jb.enc.Encode(v); err != nil {
+		jsonPool.Put(jb)
 		return err
 	}
-	return nil
+	c.Writer.Header()["Content-Type"] = headerJSON
+	c.Writer.WriteHeader(statusCode)
+	_, err := c.Writer.Write(jb.buf.Bytes())
+	if jb.buf.Cap() <= maxPooledJSONBuffer {
+		jsonPool.Put(jb)
+	}
+	return err
 }
 
+// HTML writes html as the response body with the given status code.
 func (c *Context) HTML(statusCode int, html string) error {
-	c.Writer.Header().Set("Content-Type", "text/html")
+	c.Writer.Header()["Content-Type"] = headerHTML
 	c.Writer.WriteHeader(statusCode)
-	_, err := c.Writer.Write([]byte(html))
-	if err != nil {
-		return err
-	}
-	return nil
+	_, err := io.WriteString(c.Writer, html)
+	return err
 }
 
 func (c *Context) Redirect(statusCode int, url string) error {
@@ -145,7 +152,7 @@ func (c *Context) QueryParam(name string) string {
 	if c.Request == nil {
 		return ""
 	}
-	return c.Request.URL.Query().Get(name)
+	return lookupQuery(c.Request.URL.RawQuery, name)
 }
 
 func (c *Context) PathParam(name string) string {

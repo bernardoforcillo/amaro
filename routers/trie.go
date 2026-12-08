@@ -184,7 +184,7 @@ func (r *TrieRouter) Add(method, path string, handler amaro.Handler, middlewares
 func (r *TrieRouter) Find(method, path string, ctx *amaro.Context) (*amaro.Route, error) {
 	n, ok := (*r.root.Load())[method]
 	if !ok {
-		return nil, fmt.Errorf("method not found")
+		return nil, amaro.ErrNotFound
 	}
 
 	searchPath := path
@@ -212,7 +212,7 @@ func (r *TrieRouter) Find(method, path string, ctx *amaro.Context) (*amaro.Route
 					return &n.catchAllNode.Route, nil
 				}
 			}
-			return nil, amaro.NewHTTPError(http.StatusNotFound, "route not found")
+			return nil, amaro.ErrNotFound
 		}
 
 		var part string
@@ -254,13 +254,13 @@ func (r *TrieRouter) Find(method, path string, ctx *amaro.Context) (*amaro.Route
 			if n.catchAllNode.Handler != nil {
 				return &n.catchAllNode.Route, nil
 			}
-			return nil, amaro.NewHTTPError(http.StatusNotFound, "route not found")
+			return nil, amaro.ErrNotFound
 		}
 
-		return nil, amaro.NewHTTPError(http.StatusNotFound, "route not found")
+		return nil, amaro.ErrNotFound
 	}
 
-	return nil, amaro.NewHTTPError(http.StatusNotFound, "route not found")
+	return nil, amaro.ErrNotFound
 }
 
 func (r *TrieRouter) Routes() []amaro.Route {

@@ -16,6 +16,10 @@ func (e *HTTPError) Error() string {
 	return fmt.Sprintf("code=%d, message=%v", e.Code, e.Message)
 }
 
+// ErrNotFound is returned by routers when no route matches the request.
+// It is shared: compare with errors.Is and never modify it.
+var ErrNotFound = NewHTTPError(http.StatusNotFound)
+
 // NewHTTPError creates a new HTTPError.
 func NewHTTPError(code int, message ...interface{}) *HTTPError {
 	he := &HTTPError{Code: code, Message: http.StatusText(code)}

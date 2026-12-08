@@ -241,13 +241,13 @@ func New(options ...AppOption) *App {
 			if he, ok := err.(*HTTPError); ok {
 				code = he.Code
 				if msg, ok := he.Message.(string); ok {
-					http.Error(c.Writer, msg, code)
+					writePlainError(c.Writer, msg, code)
 				} else {
-					http.Error(c.Writer, http.StatusText(code), code)
+					writePlainError(c.Writer, http.StatusText(code), code)
 				}
 				return
 			}
-			http.Error(c.Writer, err.Error(), code)
+			writePlainError(c.Writer, err.Error(), code)
 		},
 	}
 
@@ -336,10 +336,9 @@ func (a *App) startServer(address, certFile, keyFile string) error {
 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Ensure the handler chain is built (Lazy init for testing/direct usage)
-	if a.handler == nil {
-		a.setup()
-	}
+	// Build the handler chain on first use. sync.Once makes this safe when
+	// the first requests arrive concurrently; after that it is one atomic load.
+	a.setup()
 
 	ctx := a.pool.Get().(*Context)
 	ctx.Reset(w, r)
