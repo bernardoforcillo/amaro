@@ -39,6 +39,8 @@ func TestCORS_NotFound(t *testing.T) {
 	t.Run("OPTIONS 404 with CORS", func(t *testing.T) {
 		req := httptest.NewRequest("OPTIONS", "/not-found", nil)
 		req.Header.Set("Origin", "http://example.com")
+		// Only OPTIONS requests announcing a method are preflights.
+		req.Header.Set("Access-Control-Request-Method", "GET")
 		w := httptest.NewRecorder()
 
 		app.ServeHTTP(w, req)

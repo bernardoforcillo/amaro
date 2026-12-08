@@ -49,8 +49,10 @@ type JWTConfig struct {
 	// ErrorHandler is called when the token is missing, malformed, signed
 	// with another method, fails verification, or is rejected by
 	// SuccessHandler; its return value is returned by the middleware. The
-	// default writes a 401 JSON response {"error":"unauthorized",
-	// "message":...} whose message is the error text.
+	// default returns a 401 *amaro.HTTPError with the generic message
+	// "invalid or missing token", rendered by the app's error handler; the
+	// reason is kept in its Internal field for logs and never sent to the
+	// client.
 	ErrorHandler func(*amaro.Context, error) error
 
 	// SuccessHandler, if set, is called with a copy of the verified token
@@ -70,8 +72,12 @@ type JWTConfig struct {
 	SigningMethod jwt.SigningMethod
 }
 
-// JKSConfig identifies a key in a Java KeyStore. JKS support is a
-// placeholder: extracting a key from a keystore always fails, so tokens
+// jwtErrorMessage is what the default JWT error handler tells the client,
+// whatever the reason: details would help an attacker probe the verifier.
+const jwtErrorMessage = "invalid or missing token"
+
+// JKSConfig identifies a key in a Java KeyStore. JKS is not supported: it is
+// a placeholder, extracting a key from a keystore always fails, so tokens
 // verified through a JKSConfig are always rejected.
 type JKSConfig struct {
 	// KeystoreData is the raw keystore file.
@@ -90,7 +96,7 @@ type JWTOption func(*JWTConfig)
 // DefaultJWTConfig returns a new copy of the configuration JWT starts from:
 // the token is read from the Authorization header with the "Bearer" scheme,
 // stored under the context key "user", must be signed with HS256, failures
-// get a 401 JSON response, and nothing is skipped. It has no key: set one
+// return a generic 401 *amaro.HTTPError, and nothing is skipped. It has no key: set one
 // with WithSecret, WithSecretBytes or WithRSAPublicKey, otherwise every
 // token is rejected.
 func DefaultJWTConfig() *JWTConfig {
@@ -100,10 +106,7 @@ func DefaultJWTConfig() *JWTConfig {
 		ContextKey:    "user",
 		SigningMethod: jwt.SigningMethodHS256,
 		ErrorHandler: func(c *amaro.Context, err error) error {
-			return c.JSON(http.StatusUnauthorized, map[string]string{
-				"error":   "unauthorized",
-				"message": err.Error(),
-			})
+			return amaro.NewHTTPError(http.StatusUnauthorized, jwtErrorMessage).SetInternal(err)
 		},
 		Skipper: func(c *amaro.Context) bool {
 			return false
@@ -142,33 +145,37 @@ func WithRSAPublicKey(publicKey *rsa.PublicKey) JWTOption {
 }
 
 // WithRSAPublicKeyFromPEM is like WithRSAPublicKey but parses the key from a
-// PEM-encoded PKIX ("PUBLIC KEY") block. If pemStr cannot be decoded or does
-// not hold an RSA public key, the option silently does nothing: the
-// configuration keeps its previous key and signing method (HS256 with no
-// secret by default), so every token is rejected. Parse the key yourself and
-// use WithRSAPublicKey if you need to detect a bad key at startup.
+// PEM-encoded PKIX ("PUBLIC KEY") block, and pins the signing method to
+// RS256. Since an option cannot return an error, a pemStr that cannot be
+// decoded or does not hold an RSA public key makes JWT panic at setup, so a
+// misconfigured key is noticed at startup instead of rejecting every token.
+// Parse the key yourself and use WithRSAPublicKey to handle the error
+// differently.
 func WithRSAPublicKeyFromPEM(pemStr string) JWTOption {
 	return func(config *JWTConfig) {
 		block, _ := pem.Decode([]byte(pemStr))
 		if block == nil {
-			return
+			panic("middlewares.WithRSAPublicKeyFromPEM: no PEM block found in the key")
 		}
 
 		pubKey, err := x509.ParsePKIXPublicKey(block.Bytes)
 		if err != nil {
-			return
+			panic("middlewares.WithRSAPublicKeyFromPEM: cannot parse PKIX public key: " + err.Error())
 		}
 
-		if rsaPubKey, ok := pubKey.(*rsa.PublicKey); ok {
-			config.PublicKey = rsaPubKey
-			config.SigningMethod = jwt.SigningMethodRS256
+		rsaPubKey, ok := pubKey.(*rsa.PublicKey)
+		if !ok {
+			panic(fmt.Sprintf("middlewares.WithRSAPublicKeyFromPEM: key is %T, not an RSA public key", pubKey))
 		}
+		config.PublicKey = rsaPubKey
+		config.SigningMethod = jwt.SigningMethodRS256
 	}
 }
 
 // WithJKS sets a Java KeyStore as the source of the RSA public key and pins
-// the signing method to RS256. JKS loading is not implemented yet, so with
-// this option alone every token is rejected; use WithRSAPublicKey instead.
+// the signing method to RS256. JKS is not supported: loading is not
+// implemented, so with this option alone every token is rejected; use
+// WithRSAPublicKey instead.
 func WithJKS(keystoreData []byte, password, alias string) JWTOption {
 	return func(config *JWTConfig) {
 		config.JKSConfig = &JKSConfig{
@@ -266,7 +273,9 @@ func WithSigningMethod(method jwt.SigningMethod) JWTOption {
 // ("user" by default), the SuccessHandler (if any) runs, and the next
 // handler is called. Claims are never written to response headers. On any
 // failure the middleware returns what the ErrorHandler returns; the default
-// writes a 401 JSON response that includes the failure reason.
+// returns a 401 *amaro.HTTPError with the message "invalid or missing
+// token", rendered by the app's error handler, and keeps the failure reason
+// in its Internal field for logging only.
 //
 // Place it after CORS, so that preflight requests are answered, and before
 // any RBAC or ACL middleware that reads the token.

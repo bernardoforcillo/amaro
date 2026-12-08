@@ -29,7 +29,8 @@ type LoggerOption func(*loggerConfig)
 
 // LoggerPrintFunc writes the log line for one finished request. It receives
 // the *log.Logger configured with WithLogger, the time the rest of the chain
-// took, the request's context, and the response status code Logger observed.
+// took, the request's context, and the response status code (see Logger for
+// how it is determined).
 // It runs on the request goroutine after the handler returns, so it should
 // be fast; values stored with c.Set (such as RequestIDKey) are available.
 type LoggerPrintFunc func(logger *log.Logger, duration time.Duration, c *amaro.Context, statusCode int)
@@ -96,12 +97,15 @@ func methodColor(method string) string {
 // the URL path (without the query string) and the duration. Options replace
 // the destination (WithLogger) or the whole line (WithLoggerLogFunc).
 //
-// The status code is the one passed to WriteHeader before the chain returns,
-// or 200 if none was; a hijacked connection (websocket upgrade) is logged as
-// 101. When a handler returns an error instead of writing a response, the
-// app's error handler writes the error response only after Logger has
-// logged, so such a request is logged with status 200. Logger returns the
-// chain's error unchanged.
+// The status code is the first final one passed to WriteHeader before the
+// chain returns, or 200 if the body was written without one; a hijacked
+// connection (websocket upgrade) is logged as 101. When the chain returns an
+// error without having written a response, the app's error handler writes
+// the response only after Logger returns, so Logger logs the status the
+// default error handler will send: the Code of an *amaro.HTTPError (also
+// when wrapped), or 500 for any other error. A custom app error handler that
+// picks other codes is not consulted. Logger returns the chain's error
+// unchanged.
 //
 // The response writer it installs passes Flush and Hijack through, so
 // streaming responses and websockets work behind it.
@@ -140,20 +144,49 @@ func Logger(opts ...LoggerOption) amaro.Middleware {
 			err := next(c)
 			duration := time.Since(start)
 
-			cfg.printFunc(cfg.logger, duration, c, lrw.statusCode)
+			status := lrw.statusCode
+			if err != nil && !lrw.wroteHeader {
+				// The app's error handler writes the response after we
+				// return: log the status it will send.
+				status = errorStatus(err)
+			}
+			cfg.printFunc(cfg.logger, duration, c, status)
 			return err
 		}
 	}
 }
 
+// errorStatus returns the status the default error handler sends for err:
+// the code of an *amaro.HTTPError (also when wrapped), else 500.
+func errorStatus(err error) int {
+	if he, ok := err.(*amaro.HTTPError); ok {
+		return he.Code
+	}
+	var he *amaro.HTTPError
+	if errors.As(err, &he) {
+		return he.Code
+	}
+	return http.StatusInternalServerError
+}
+
 type loggingResponseWriter struct {
 	http.ResponseWriter
-	statusCode int
+	statusCode  int
+	wroteHeader bool
 }
 
 func (lrw *loggingResponseWriter) WriteHeader(code int) {
-	lrw.statusCode = code
+	if !lrw.wroteHeader {
+		lrw.statusCode = code
+		// 1xx informational responses (other than 101) precede the real one.
+		lrw.wroteHeader = code >= http.StatusOK || code == http.StatusSwitchingProtocols
+	}
 	lrw.ResponseWriter.WriteHeader(code)
+}
+
+func (lrw *loggingResponseWriter) Write(b []byte) (int, error) {
+	lrw.wroteHeader = true
+	return lrw.ResponseWriter.Write(b)
 }
 
 // Flush implements the http.Flusher interface to allow streaming.
@@ -171,5 +204,6 @@ func (lrw *loggingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) 
 		return nil, nil, errors.New("logger: underlying ResponseWriter does not implement http.Hijacker")
 	}
 	lrw.statusCode = http.StatusSwitchingProtocols
+	lrw.wroteHeader = true
 	return hj.Hijack()
 }

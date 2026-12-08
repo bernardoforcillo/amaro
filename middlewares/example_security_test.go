@@ -113,8 +113,8 @@ func ExampleSecure() {
 	// HSTS over HTTPS: "max-age=31536000; includeSubDomains"
 }
 
-// Each client (keyed by RemoteAddr) gets a bucket of burst requests that
-// refills at the given rate; requests over the limit get 429.
+// Each client (keyed by the IP address in RemoteAddr) gets a bucket of burst
+// requests that refills at the given rate; requests over the limit get 429.
 func ExampleRateLimiter() {
 	app := newExampleApp(middlewares.RateLimiter(0.1, 2)) // 1 request per 10s, bursts of 2
 	app.GET("/", func(c *amaro.Context) error {
