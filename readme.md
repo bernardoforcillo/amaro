@@ -192,6 +192,29 @@ app.Run(":8080")
 
 [`examples/connect`](examples/connect) runs Connect, gRPC and gRPC-Web clients, the official `grpc-go` client included, against an amaro app with `Secure`, `CSRF`, `Compress`, `Timeout` and auth middleware.
 
+## ⚛️ React, Vite and TanStack
+
+`addons/vite` serves a Vite-built single-page app (React with TanStack Router and TanStack Query, or any other) from the same server and binary as your API:
+
+```go
+//go:embed all:frontend/dist
+var dist embed.FS
+
+sub, _ := fs.Sub(dist, "frontend/dist")
+vite.Register(app, vite.Config{
+    Dist:      sub,
+    DevServer: os.Getenv("VITE_DEV_SERVER"), // http://localhost:5173 in development
+})
+```
+
+- **Production:** serves the embedded build. Hashed `/assets/*` files are cached for a year; `index.html` is always revalidated. Client-side routes (`/users/42`) get the app; missing files (`/assets/typo.js`) get a real 404.
+- **Development:** proxies to the Vite dev server, hot reload included. The browser uses one origin in both modes, so API calls, cookies and `CSRF` work the same with no CORS setup.
+- Register API routes under their own prefix (e.g. `/api`, or a Connect service path) so a mistyped API path returns 404, not HTML.
+
+[`examples/react`](examples/react) is a complete app: React, TanStack Router and Query calling a Connect API, a strict Content-Security-Policy in production, and one Go binary.
+
+TanStack Start's server-side rendering needs a Node server; run it separately and `Mount` a reverse proxy to it if you need SSR.
+
 ## 🤝 Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request.

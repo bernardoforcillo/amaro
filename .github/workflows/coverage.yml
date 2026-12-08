@@ -24,6 +24,17 @@ jobs:
         go test -race -coverprofile=coverage.out -covermode=atomic ./...
         go tool cover -func=coverage.out
 
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+
+    - name: Build example frontends
+      run: |
+        for dir in examples/*/frontend/; do
+          (cd "$dir" && npm ci && npm run build)
+        done
+
     - name: Test examples
       run: |
         for dir in examples/*/; do
