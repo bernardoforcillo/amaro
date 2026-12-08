@@ -77,3 +77,25 @@ func TestRouterMiddlewareConcurrency(t *testing.T) {
 
 	wg.Wait()
 }
+
+// A failed Add must not leave a half-built route visible to Find.
+func TestRouterFailedAddIsAtomic(t *testing.T) {
+	router := routers.NewTrieRouter()
+	h := func(c *amaro.Context) error { return nil }
+	if err := router.Add(http.MethodGet, "/users/:id", h); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Add(http.MethodGet, "/users/:name/posts", h); err == nil {
+		t.Fatal("expected param name conflict")
+	}
+	if got := len(router.Routes()); got != 1 {
+		t.Fatalf("expected 1 route after failed Add, got %d", got)
+	}
+	ctx := amaro.NewContext(nil, nil)
+	if _, err := router.Find(http.MethodGet, "/users/42", ctx); err != nil {
+		t.Fatalf("existing route broken by failed Add: %v", err)
+	}
+	if ctx.PathParam("id") != "42" {
+		t.Fatalf("expected id=42, got %q", ctx.PathParam("id"))
+	}
+}

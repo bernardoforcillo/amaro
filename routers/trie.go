@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/bernardoforcillo/amaro"
 )
@@ -16,8 +17,8 @@ type node struct {
 	children map[string]*node
 
 	// Dynamic children
-	paramNode    *node
-	paramName    string
+	paramNode *node
+	paramName string
 
 	catchAllNode *node
 	catchAllName string
@@ -25,13 +26,34 @@ type node struct {
 	amaro.Route
 }
 
+// clone returns a shallow copy of n with its own children map, so the copy
+// can be modified without affecting readers of the original. A nil node
+// clones to a fresh empty node.
+func (n *node) clone() *node {
+	if n == nil {
+		return &node{}
+	}
+	cp := *n
+	if n.children != nil {
+		cp.children = make(map[string]*node, len(n.children)+1)
+		for k, v := range n.children {
+			cp.children[k] = v
+		}
+	}
+	return &cp
+}
+
 // TrieRouter is a trie-based router using a map for children.
 // It supports :param and *wildcard parameters.
+//
+// The trie is copy-on-write: Add copies the nodes along the path it changes
+// and atomically publishes a new snapshot, so Find never takes a lock and
+// routes can still be registered safely while requests are being served.
 type TrieRouter struct {
-	root              map[string]*node // method -> root node
+	root              atomic.Pointer[map[string]*node] // method -> root node
 	globalMiddlewares []amaro.Middleware
 	config            amaro.RouterConfig
-	mu                sync.RWMutex
+	mu                sync.Mutex // serializes writers (Use, Add)
 }
 
 // TrieRouterOption configures TrieRouter.
@@ -47,9 +69,10 @@ func WithConfig(config amaro.RouterConfig) TrieRouterOption {
 // NewTrieRouter creates a new instance of TrieRouter.
 func NewTrieRouter(opts ...TrieRouterOption) *TrieRouter {
 	r := &TrieRouter{
-		root:   make(map[string]*node),
 		config: amaro.DefaultRouterConfig(),
 	}
+	empty := make(map[string]*node)
+	r.root.Store(&empty)
 	for _, opt := range opts {
 		opt(r)
 	}
@@ -76,10 +99,16 @@ func (r *TrieRouter) Add(method, path string, handler amaro.Handler, middlewares
 		combined = append(combined, middlewares...)
 		middlewares = combined
 	}
-	if _, ok := r.root[method]; !ok {
-		r.root[method] = &node{children: make(map[string]*node)}
+	// Copy-on-write: build the new snapshot from copies of the nodes on this
+	// route's path. Nothing is published until the route is fully inserted,
+	// so a failed Add leaves the live trie untouched.
+	old := *r.root.Load()
+	roots := make(map[string]*node, len(old)+1)
+	for m, rn := range old {
+		roots[m] = rn
 	}
-	n := r.root[method]
+	n := roots[method].clone()
+	roots[method] = n
 
 	// Normalize path
 	if path == "" {
@@ -111,31 +140,28 @@ func (r *TrieRouter) Add(method, path string, handler amaro.Handler, middlewares
 
 			if isParam {
 				if n.paramNode == nil {
-					n.paramNode = &node{children: make(map[string]*node)}
 					n.paramName = paramName
-				}
-				if n.paramName != paramName {
+				} else if n.paramName != paramName {
 					return fmt.Errorf("param name conflict: %s vs %s", n.paramName, paramName)
 				}
+				n.paramNode = n.paramNode.clone()
 				n = n.paramNode
 			} else if isWildcard {
 				if n.catchAllNode == nil {
-					n.catchAllNode = &node{children: make(map[string]*node)}
 					n.catchAllName = wildcardName
-				}
-				if n.catchAllName != wildcardName {
+				} else if n.catchAllName != wildcardName {
 					return fmt.Errorf("wildcard name conflict: %s vs %s", n.catchAllName, wildcardName)
 				}
+				n.catchAllNode = n.catchAllNode.clone()
 				n = n.catchAllNode
 			} else {
 				// Static
 				if n.children == nil {
-					n.children = make(map[string]*node)
+					n.children = make(map[string]*node, 1)
 				}
-				if _, ok := n.children[part]; !ok {
-					n.children[part] = &node{children: make(map[string]*node)}
-				}
-				n = n.children[part]
+				child := n.children[part].clone()
+				n.children[part] = child
+				n = child
 			}
 		}
 	}
@@ -151,14 +177,12 @@ func (r *TrieRouter) Add(method, path string, handler amaro.Handler, middlewares
 	n.Path = path
 	n.Method = method
 
+	r.root.Store(&roots)
 	return nil
 }
 
 func (r *TrieRouter) Find(method, path string, ctx *amaro.Context) (*amaro.Route, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	n, ok := r.root[method]
+	n, ok := (*r.root.Load())[method]
 	if !ok {
 		return nil, fmt.Errorf("method not found")
 	}
@@ -240,20 +264,19 @@ func (r *TrieRouter) Find(method, path string, ctx *amaro.Context) (*amaro.Route
 }
 
 func (r *TrieRouter) Routes() []amaro.Route {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
+	roots := *r.root.Load()
 
 	var routes []amaro.Route
 
 	// Sort methods for deterministic output
 	var methods []string
-	for m := range r.root {
+	for m := range roots {
 		methods = append(methods, m)
 	}
 	sort.Strings(methods)
 
 	for _, method := range methods {
-		walkNode(r.root[method], &routes)
+		walkNode(roots[method], &routes)
 	}
 	return routes
 }
