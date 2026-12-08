@@ -1,17 +1,25 @@
 # Amaro
 
 <div align="center">
-  <h3>🔥 The blazing fast, zero-dependency Go HTTP framework</h3>
-  <p>Inspired by Hono.js, built for performance and simplicity.</p>
+  <h3>🔥 Secure, zero-allocation Go web framework</h3>
+  <p>net/http compatible · ConnectRPC and gRPC ready · React, Vite and TanStack in one binary</p>
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/bernardoforcillo/amaro.svg)](https://pkg.go.dev/github.com/bernardoforcillo/amaro)
+[![Tests](https://github.com/bernardoforcillo/amaro/actions/workflows/coverage.yml/badge.svg)](https://github.com/bernardoforcillo/amaro/actions/workflows/coverage.yml)
+[![Go Report Card](https://goreportcard.com/badge/github.com/bernardoforcillo/amaro)](https://goreportcard.com/report/github.com/bernardoforcillo/amaro)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](license.md)
 </div>
 
 ---
 
-**Amaro** is a lightweight, high-performance web framework for Go. It prioritizes zero allocations in the hot path, zero external dependencies, and a developer-friendly API that feels like modern JavaScript frameworks but with the power of Go.
+**Amaro** is a web framework for Go with a Hono-like API. Request hot paths make zero allocations, security protections are on by default, and it is plain `net/http`, so any `http.Handler` (ConnectRPC, grpc-gateway, your existing middleware) plugs in.
+
+> **Moved:** amaro was previously published as `github.com/buildwithgo/amaro` (up to v0.4.x). See [Migrating from buildwithgo/amaro](#-migrating-from-buildwithgoamaro).
 
 ## 🚀 Features
 
-- **Zero Dependency**: Runs on pure Go standard library.
+- **Secure by Default**: Panic recovery, internal errors kept from clients, request-body limit, slow-client timeouts; CSRF, CORS, security headers and auth middleware ready. See [security.md](security.md).
+- **Small Dependency Footprint**: The core package uses only the Go standard library; addons that need more (JWT, OAuth2) bring their own.
 - **Blazing Fast**: Optimized Trie-based router with zero-allocation context pooling.
 - **Decoupled Architecture**: Router implementation is fully decoupled from the core framework.
 - **Configurable Syntax**: Support for customizable parameter delimiters (e.g. `:id` or `{id}`) via pluggable parsers.
@@ -214,6 +222,19 @@ vite.Register(app, vite.Config{
 [`examples/react`](examples/react) is a complete app: React, TanStack Router and Query calling a Connect API, a strict Content-Security-Policy in production, and one Go binary.
 
 TanStack Start's server-side rendering needs a Node server; run it separately and `Mount` a reverse proxy to it if you need SSR.
+
+## 🔀 Migrating from buildwithgo/amaro
+
+Versions up to v0.4.x were published as `github.com/buildwithgo/amaro`. v0.5.0 is the first release at the new path. Update imports and dependencies with:
+
+```bash
+grep -rl 'github.com/buildwithgo/amaro' --include='*.go' . \
+  | xargs sed -i 's#github.com/buildwithgo/amaro#github.com/bernardoforcillo/amaro#g'
+go get github.com/bernardoforcillo/amaro@latest
+go mod tidy
+```
+
+v0.5.0 also tightens defaults; read [security.md](security.md) before upgrading. In particular, plain errors returned by handlers now reach clients as `Internal Server Error`, request bodies are limited to 4 MiB, and `Group.Use` middleware now applies to the group's routes.
 
 ## 🤝 Contributing
 

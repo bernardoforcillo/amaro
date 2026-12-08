@@ -1,4 +1,3 @@
-// Package amaro implements a blazing fast, zero-dependency, zero-allocation HTTP router and framework for Go.
 package amaro
 
 import (
