@@ -1,9 +1,11 @@
 package middlewares
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"sync"
 	"time"
@@ -17,111 +19,200 @@ var bufferPool = sync.Pool{
 	},
 }
 
-type bufferedWriter struct {
-	http.ResponseWriter
+// timeoutWriter buffers the handler's response so that a timeout can still
+// replace it with a 503. When the handler calls Flush or Hijack it takes
+// ownership of the connection: the buffered response is sent, later writes go
+// straight to the client, and the timeout no longer applies.
+//
+// Only the handler goroutine calls Header, Write, WriteHeader, Flush and
+// Hijack. The middleware reads committed/timedOut under mu, and touches the
+// buffer only after the handler goroutine has finished.
+type timeoutWriter struct {
+	w      http.ResponseWriter
 	header http.Header
 	code   int
 	buf    *bytes.Buffer
+	stop   func() bool // stops the deadline timer
+
+	mu        sync.Mutex
+	committed bool // handler owns the connection (flushed or hijacked)
+	timedOut  bool // the middleware already answered with a 503
 }
 
-func (w *bufferedWriter) Header() http.Header {
-	return w.header
-}
-
-func (w *bufferedWriter) Write(b []byte) (int, error) {
-	if w.code == 0 {
-		w.code = http.StatusOK
+func (tw *timeoutWriter) Header() http.Header {
+	if tw.committed {
+		return tw.w.Header()
 	}
-	return w.buf.Write(b)
+	return tw.header
 }
 
-func (w *bufferedWriter) WriteHeader(statusCode int) {
-	w.code = statusCode
+func (tw *timeoutWriter) WriteHeader(statusCode int) {
+	if tw.committed {
+		tw.w.WriteHeader(statusCode)
+		return
+	}
+	if tw.code == 0 {
+		tw.code = statusCode
+	}
 }
 
-// Timeout middleware cancels the context if the request processing time exceeds the given duration.
+func (tw *timeoutWriter) Write(b []byte) (int, error) {
+	if tw.committed {
+		return tw.w.Write(b)
+	}
+	if tw.code == 0 {
+		tw.code = http.StatusOK
+	}
+	return tw.buf.Write(b)
+}
+
+// commit hands the connection to the handler unless the middleware has
+// already timed out. It reports whether the handler now owns the connection.
+func (tw *timeoutWriter) commit(sendBuffered bool) bool {
+	tw.mu.Lock()
+	defer tw.mu.Unlock()
+	if tw.timedOut {
+		return false
+	}
+	if tw.committed {
+		return true
+	}
+	tw.committed = true
+	tw.stop()
+	if sendBuffered {
+		copyHeader(tw.w.Header(), tw.header)
+		if tw.code != 0 {
+			tw.w.WriteHeader(tw.code)
+		}
+		if tw.buf.Len() > 0 {
+			tw.w.Write(tw.buf.Bytes())
+		}
+	}
+	return true
+}
+
+// Flush implements http.Flusher so streaming handlers (SSE, chunked
+// responses) work behind Timeout.
+func (tw *timeoutWriter) Flush() {
+	if !tw.commit(true) {
+		return // timed out: the client already got a 503
+	}
+	if f, ok := tw.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Hijack implements http.Hijacker so connection upgrades (websockets) work
+// behind Timeout.
+func (tw *timeoutWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := tw.w.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("timeout: underlying ResponseWriter does not implement http.Hijacker")
+	}
+	if !tw.commit(false) {
+		return nil, nil, http.ErrHandlerTimeout
+	}
+	return hj.Hijack()
+}
+
+func copyHeader(dst, src http.Header) {
+	for k, vv := range src {
+		dst[k] = append(dst[k][:0:0], vv...)
+	}
+}
+
+// Timeout bounds how long a handler may take before it starts responding.
+//
+// The handler runs with a request context that is cancelled when the timeout
+// expires; if it has not responded by then, the client receives a 503 and
+// whatever the handler writes afterwards is discarded. The 503 is returned
+// as an *amaro.HTTPError wrapping context.DeadlineExceeded, so the app's
+// error handler renders it. Responses are buffered
+// until the handler returns, so a timeout can always replace them cleanly.
+//
+// A handler that calls Flush (streaming, SSE) or Hijack (websockets) takes
+// ownership of the connection: the timeout stops applying from that point
+// and the middleware waits for the handler to finish.
 func Timeout(timeout time.Duration) amaro.Middleware {
 	return func(next amaro.Handler) amaro.Handler {
 		return func(c *amaro.Context) error {
-			ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
-			defer cancel()
+			ctx, cancel := context.WithCancelCause(c.Request.Context())
+			defer cancel(nil)
 
 			c.Request = c.Request.WithContext(ctx)
 
-			// Get buffer from pool
 			buf := bufferPool.Get().(*bytes.Buffer)
 			buf.Reset()
 
-			// Use buffered writer
-			bw := &bufferedWriter{
-				ResponseWriter: c.Writer,
-				header:         make(http.Header),
-				buf:            buf,
-			}
-			originalWriter := c.Writer
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
 
-			// We clone the context for the goroutine because `c` will be reset if we return early.
+			tw := &timeoutWriter{
+				w:      c.Writer,
+				header: make(http.Header),
+				buf:    buf,
+				stop:   timer.Stop,
+			}
+
+			// The handler gets its own copy of the context: if we time out
+			// and return, c goes back to the pool while the handler may still
+			// be running.
 			cClone := c.Clone()
-			cClone.Writer = bw
+			cClone.Writer = tw
 
 			done := make(chan error, 1)
-
 			go func() {
 				defer func() {
 					if r := recover(); r != nil {
-						// Recover from panic to prevent crashing the server
-						// We send an error to the channel so the main request loop can handle it
-						// Note: The stack trace is lost here unless we log it or include it in error.
-						// For now, we return a generic panic error.
-						// Ideally, use a logger here.
-						select {
-						case done <- fmt.Errorf("panic in timeout handler: %v", r):
-						default:
-							// Channel might be full if next() returned and then we panicked?
-							// Unlikely in this structure.
-						}
+						done <- fmt.Errorf("panic in timeout handler: %v", r)
 					}
 				}()
-				// Execute the handler with the cloned context
 				done <- next(cClone)
 			}()
 
-			select {
-			case err := <-done:
-				if err != nil {
-					// If error occurred (or panic), discard buffer and return error
-					// ensuring upstream error handler can write the response.
+			finish := func(err error) error {
+				if tw.committed {
+					// Already sent to the client; nothing to copy.
 					bufferPool.Put(buf)
-					c.Writer = originalWriter
 					return err
 				}
-
-				// Success: copy buffer to original writer
-
-				// Copy headers
-				for k, vv := range bw.header {
-					for _, v := range vv {
-						originalWriter.Header().Add(k, v)
-					}
+				if err != nil {
+					// Discard the partial response so the error handler can
+					// write its own.
+					bufferPool.Put(buf)
+					return err
 				}
-
-				code := bw.code
+				copyHeader(c.Writer.Header(), tw.header)
+				code := tw.code
 				if code == 0 {
 					code = http.StatusOK
 				}
-				originalWriter.WriteHeader(code)
-				originalWriter.Write(buf.Bytes())
-
-				// Return buffer to pool
+				c.Writer.WriteHeader(code)
+				_, werr := c.Writer.Write(buf.Bytes())
 				bufferPool.Put(buf)
+				return werr
+			}
 
-				return nil
+			select {
+			case err := <-done:
+				return finish(err)
+			case <-timer.C:
+				tw.mu.Lock()
+				if tw.committed {
+					// The handler took over the connection just as the timer
+					// fired; it owns the response now.
+					tw.mu.Unlock()
+					return finish(<-done)
+				}
+				tw.timedOut = true
+				tw.mu.Unlock()
 
-			case <-ctx.Done():
-				// Timeout
-				// Do not return buffer to pool as the goroutine might still use it
-				c.String(http.StatusServiceUnavailable, "Service Unavailable")
-				return ctx.Err()
+				cancel(context.DeadlineExceeded)
+				// The handler may still be writing into buf, so it is not
+				// returned to the pool. The app's error handler writes the
+				// 503; errors.Is(err, context.DeadlineExceeded) holds.
+				return amaro.NewHTTPError(http.StatusServiceUnavailable).
+					SetInternal(context.DeadlineExceeded)
 			}
 		}
 	}
