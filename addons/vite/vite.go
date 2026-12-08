@@ -40,7 +40,9 @@ type Config struct {
 
 	// DevServer is the Vite dev server URL, such as http://localhost:5173.
 	// When set, requests are proxied there instead of served from Dist.
-	// Leave it empty in production.
+	// Leave it empty in production. The proxy forwards the browser's Host
+	// header, so Vite's own host check (server.allowedHosts) still guards
+	// the dev server; serve the app on a loopback address while developing.
 	DevServer string
 
 	// AssetsDir is the folder under Dist holding Vite's content-hashed
@@ -135,6 +137,12 @@ func devProxy(devServer string) (amaro.Handler, error) {
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
 			pr.SetXForwarded()
+			// Keep the browser's Host. Vite checks it (server.allowedHosts)
+			// to stop DNS rebinding, where a malicious site points its own
+			// domain at your machine and reads the dev server's source.
+			// SetURL rewrites Host to the dev server's address, which would
+			// turn that check off.
+			pr.Out.Host = pr.In.Host
 		},
 	}
 	// ReverseProxy also forwards the websocket Vite uses for hot reload.

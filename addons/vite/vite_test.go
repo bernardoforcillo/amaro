@@ -100,6 +100,28 @@ func TestConfigErrors(t *testing.T) {
 	}
 }
 
+// The proxy must keep the browser's Host header: Vite rejects unknown hosts
+// to defend the dev server against DNS rebinding, and rewriting Host to
+// the dev server's own address would bypass that check.
+func TestDevServerProxyKeepsHost(t *testing.T) {
+	seen := make(chan string, 1)
+	devServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Host
+	}))
+	defer devServer.Close()
+
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	if err := vite.Register(app, vite.Config{DevServer: devServer.URL}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/src/main.tsx", nil)
+	req.Host = "attacker.example:8080"
+	app.ServeHTTP(httptest.NewRecorder(), req)
+	if got := <-seen; got != "attacker.example:8080" {
+		t.Fatalf("dev server saw Host %q, want the browser's original Host", got)
+	}
+}
+
 // In development, requests (hot-reload websocket included) reach Vite,
 // through the same middleware a production app uses.
 func TestDevServerProxy(t *testing.T) {

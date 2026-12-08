@@ -79,9 +79,15 @@ func newApp(devServer string) (*amaro.App, error) {
 }
 
 func main() {
-	app, err := newApp(os.Getenv("VITE_DEV_SERVER"))
+	devServer := os.Getenv("VITE_DEV_SERVER")
+	app, err := newApp(devServer)
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Fatal(app.Run(":8080"))
+	addr := ":8080"
+	if devServer != "" {
+		// The dev server exposes your source code: keep it off the network.
+		addr = "127.0.0.1:8080"
+	}
+	log.Fatal(app.Run(addr))
 }
