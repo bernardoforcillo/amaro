@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // Timeout middleware cancels the context if the request processing time exceeds the given duration.

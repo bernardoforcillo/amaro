@@ -5,8 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/routers"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/routers"
 )
 
 func TestAppTestHelper(t *testing.T) {

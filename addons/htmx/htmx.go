@@ -3,7 +3,7 @@ package htmx
 import (
 	"encoding/json"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // Is returns true if the request is an HTMX request.

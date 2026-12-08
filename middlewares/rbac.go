@@ -3,7 +3,7 @@ package middlewares
 import (
 	"net/http"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // RBACConfig holds configuration for RBAC middleware.

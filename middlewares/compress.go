@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 type gzipResponseWriter struct {

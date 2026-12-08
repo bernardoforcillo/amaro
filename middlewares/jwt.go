@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 	"github.com/golang-jwt/jwt/v5"
 )
 

@@ -1,4 +1,4 @@
-module github.com/buildwithgo/amaro
+module github.com/bernardoforcillo/amaro
 
 go 1.25
 

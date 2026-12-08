@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // CORSConfig defines the configuration for the CORS middleware.

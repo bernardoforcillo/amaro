@@ -3,7 +3,7 @@ package websocket
 import (
 	"golang.org/x/net/websocket"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // Handler is a type alias for the websocket handler function.

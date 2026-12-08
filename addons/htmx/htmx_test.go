@@ -5,8 +5,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/addons/htmx"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/addons/htmx"
 )
 
 func TestHTMX(t *testing.T) {

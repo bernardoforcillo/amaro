@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/addons/cache"
-	"github.com/buildwithgo/amaro/addons/sessions"
-	"github.com/buildwithgo/amaro/routers"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/addons/cache"
+	"github.com/bernardoforcillo/amaro/addons/sessions"
+	"github.com/bernardoforcillo/amaro/routers"
 )
 
 // UserData acts as a "Fixed Struct" of types, demonstrating

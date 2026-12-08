@@ -8,11 +8,11 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/addons/openapi"
-	"github.com/buildwithgo/amaro/addons/streaming"
-	"github.com/buildwithgo/amaro/middlewares"
-	"github.com/buildwithgo/amaro/routers"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/addons/openapi"
+	"github.com/bernardoforcillo/amaro/addons/streaming"
+	"github.com/bernardoforcillo/amaro/middlewares"
+	"github.com/bernardoforcillo/amaro/routers"
 )
 
 func TestStreamingIntegration(t *testing.T) {

@@ -1,7 +1,7 @@
 package middlewares
 
 import (
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 type SecureConfig struct {

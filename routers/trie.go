@@ -7,7 +7,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 type node struct {

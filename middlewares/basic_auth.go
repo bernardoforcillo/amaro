@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // BasicAuthConfig holds the configuration for Basic Auth middleware.

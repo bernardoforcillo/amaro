@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/addons/websocket"
-	"github.com/buildwithgo/amaro/routers"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/addons/websocket"
+	"github.com/bernardoforcillo/amaro/routers"
 	xws "golang.org/x/net/websocket"
 )
 

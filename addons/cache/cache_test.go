@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/addons/cache"
-	"github.com/buildwithgo/amaro/routers"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/addons/cache"
+	"github.com/bernardoforcillo/amaro/routers"
 )
 
 func TestCachePage(t *testing.T) {

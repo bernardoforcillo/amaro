@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/routers"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/routers"
 )
 
 func TestBasicAuth(t *testing.T) {

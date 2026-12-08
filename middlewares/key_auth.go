@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // KeyAuthConfig holds the configuration for Key Auth middleware.

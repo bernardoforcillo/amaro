@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 type rateLimiter struct {

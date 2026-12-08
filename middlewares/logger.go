@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // ANSI color codes
