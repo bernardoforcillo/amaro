@@ -1,8 +1,11 @@
 package middlewares
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"time"
 
@@ -130,4 +133,15 @@ func (lrw *loggingResponseWriter) Flush() {
 	if flusher, ok := lrw.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+// Hijack implements http.Hijacker so connection upgrades (websockets, the
+// Vite dev server's hot reload) work behind Logger.
+func (lrw *loggingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hj, ok := lrw.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("logger: underlying ResponseWriter does not implement http.Hijacker")
+	}
+	lrw.statusCode = http.StatusSwitchingProtocols
+	return hj.Hijack()
 }
