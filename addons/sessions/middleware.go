@@ -37,6 +37,11 @@ func Start[T any](p Provider[T]) amaro.Middleware {
 				Value:    session.ID,
 				Path:     "/",
 				HttpOnly: true,
+				// Secure keeps the session ID off plain HTTP. Lax stops it
+				// from riding along on cross-site POSTs (CSRF) while still
+				// sending it when users follow links to the site.
+				Secure:   c.Request.TLS != nil || c.Request.Header.Get("X-Forwarded-Proto") == "https",
+				SameSite: http.SameSiteLaxMode,
 				Expires:  time.Now().Add(ttl),
 			})
 

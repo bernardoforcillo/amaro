@@ -146,7 +146,8 @@ func WithAuthScheme(scheme string) JWTOption {
 	}
 }
 
-// WithContextKey sets the context key for storing claims
+// WithContextKey sets the key under which the verified *jwt.Token is stored
+// on the request context (default "user"); read it with c.Get(key).
 func WithContextKey(key string) JWTOption {
 	return func(config *JWTConfig) {
 		config.ContextKey = key
@@ -208,11 +209,10 @@ func JWT(opts ...JWTOption) amaro.Middleware {
 				return config.ErrorHandler(c, err)
 			}
 
-			// Store claims in context (you might need to extend Context to support this)
-			if claims, ok := parsedToken.Claims.(jwt.MapClaims); ok {
-				// For now, we'll store it in a header or you can extend the Context struct
-				c.SetHeader("X-JWT-Claims", fmt.Sprintf("%v", claims))
-			}
+			// Make the verified token available to handlers via
+			// c.Get(ContextKey). Claims stay server-side: they are never
+			// echoed in response headers.
+			c.Set(config.ContextKey, parsedToken)
 
 			// Call success handler if provided
 			if config.SuccessHandler != nil {

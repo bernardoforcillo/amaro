@@ -78,6 +78,19 @@ func CORS(config ...CORSConfig) amaro.Middleware {
 		}
 	}
 
+	// Allowing every origin to send credentials lets any website make
+	// logged-in requests as your users and read the responses. Browsers
+	// refuse "*" with credentials for this reason; reflecting the request's
+	// Origin would silently defeat that, so refuse the configuration.
+	if cfg.AllowCredentials && cfg.AllowOriginFunc == nil {
+		for _, o := range cfg.AllowOrigins {
+			if o == "*" {
+				panic(`middlewares.CORS: AllowCredentials cannot be combined with AllowOrigins "*"; ` +
+					`list the trusted origins or use AllowOriginFunc`)
+			}
+		}
+	}
+
 	return func(next amaro.Handler) amaro.Handler {
 		return func(c *amaro.Context) error {
 			req := c.Request
@@ -96,10 +109,6 @@ func CORS(config ...CORSConfig) amaro.Middleware {
 				}
 			} else {
 				for _, o := range cfg.AllowOrigins {
-					if o == "*" && cfg.AllowCredentials {
-						allowOrigin = origin
-						break
-					}
 					if o == "*" || o == origin {
 						allowOrigin = o
 						if o == "*" {

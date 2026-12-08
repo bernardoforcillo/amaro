@@ -138,3 +138,29 @@ func readBody(resp *http.Response) string {
 	buf, _ := io.ReadAll(resp.Body)
 	return string(buf)
 }
+
+func TestSessionCookieFlags(t *testing.T) {
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	app.Use(sessions.Start(sessions.NewManager[UserData](cache.NewMemoryCache(), "sid", time.Minute)))
+	app.GET("/", func(c *amaro.Context) error { return c.String(http.StatusOK, "ok") })
+
+	for _, https := range []bool{false, true} {
+		req := httptest.NewRequest("GET", "/", nil)
+		if https {
+			req.Header.Set("X-Forwarded-Proto", "https")
+		}
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		cookies := w.Result().Cookies()
+		if len(cookies) != 1 {
+			t.Fatalf("expected one session cookie, got %d", len(cookies))
+		}
+		c := cookies[0]
+		if !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+			t.Errorf("https=%v: HttpOnly=%v SameSite=%v, want HttpOnly and Lax", https, c.HttpOnly, c.SameSite)
+		}
+		if c.Secure != https {
+			t.Errorf("https=%v: Secure=%v", https, c.Secure)
+		}
+	}
+}
