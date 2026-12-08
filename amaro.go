@@ -39,14 +39,30 @@ type ServerConfig struct {
 	EnableH2C         bool
 }
 
-// DefaultServerConfig returns the default server configuration.
+// DefaultServerConfig returns the server configuration New uses.
+//
+// ReadHeaderTimeout and IdleTimeout stop slow or idle clients from holding
+// connections open (slowloris). ReadTimeout and WriteTimeout stay off: they
+// cap the whole request, which would cut off large uploads, streaming
+// responses and websockets. Bound handler time per route with
+// middlewares.Timeout instead.
 func DefaultServerConfig() ServerConfig {
 	return ServerConfig{
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    1 << 20, // 1 MB
+		MaxHeaderBytes:    1 << 20, // 1 MiB
+	}
+}
+
+// DefaultMaxBodyBytes is the request-body size limit New applies.
+const DefaultMaxBodyBytes = 4 << 20 // 4 MiB
+
+// WithMaxBodyBytes sets the largest request body the App accepts. Larger
+// bodies are rejected with 413 Request Entity Too Large. n <= 0 removes the
+// limit. The default is DefaultMaxBodyBytes.
+func WithMaxBodyBytes(n int64) AppOption {
+	return func(app *App) {
+		app.maxBodyBytes = n
 	}
 }
 
@@ -60,6 +76,7 @@ type App struct {
 	once         sync.Once
 	errorHandler ErrorHandler
 	serverConfig ServerConfig
+	maxBodyBytes int64
 }
 
 // WithErrorHandler returns an AppOption that configures the App to use the specified ErrorHandler.
@@ -237,18 +254,9 @@ func New(options ...AppOption) *App {
 				return NewContext(nil, nil)
 			},
 		},
-		errorHandler: func(c *Context, err error, code int) {
-			if he, ok := err.(*HTTPError); ok {
-				code = he.Code
-				if msg, ok := he.Message.(string); ok {
-					writePlainError(c.Writer, msg, code)
-				} else {
-					writePlainError(c.Writer, http.StatusText(code), code)
-				}
-				return
-			}
-			writePlainError(c.Writer, err.Error(), code)
-		},
+		errorHandler: defaultErrorHandler,
+		serverConfig: DefaultServerConfig(),
+		maxBodyBytes: DefaultMaxBodyBytes,
 	}
 
 	for _, option := range options {
@@ -269,8 +277,8 @@ func (a *App) RunTLS(address, certFile, keyFile string) error {
 }
 
 func (a *App) startServer(address, certFile, keyFile string) error {
-	if !strings.HasPrefix(address, ":") {
-		address = ":" + address
+	if !strings.Contains(address, ":") {
+		address = ":" + address // a bare port, e.g. "8080"
 	}
 
 	// We do NOT modify a.middlewares here anymore.
@@ -343,6 +351,16 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := a.pool.Get().(*Context)
 	ctx.Reset(w, r)
 	defer a.pool.Put(ctx)
+
+	if a.maxBodyBytes > 0 && r.Body != nil && r.Body != http.NoBody {
+		if r.ContentLength > a.maxBodyBytes {
+			// Declared too large: refuse before reading any of it.
+			w.Header().Set("Connection", "close")
+			a.errorHandler(ctx, ErrRequestTooLarge, http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, a.maxBodyBytes)
+	}
 
 	if err := a.handler(ctx); err != nil {
 		a.errorHandler(ctx, err, http.StatusInternalServerError)

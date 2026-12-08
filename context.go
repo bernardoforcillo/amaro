@@ -216,16 +216,16 @@ func (c *Context) Get(key string) (value interface{}, exists bool) {
 
 // BindJSON binds the request body to the provided struct.
 func (c *Context) BindJSON(v interface{}) error {
-	if c.Request.Body == nil {
-		return errors.New("request body is empty")
-	}
 	if err := checkPtr(v); err != nil {
 		return err
 	}
-	if err := json.NewDecoder(c.Request.Body).Decode(v); err != nil {
-		return err
+	if c.Request.Body == nil || c.Request.Body == http.NoBody {
+		return NewHTTPError(http.StatusBadRequest, "request body is empty")
 	}
-	return validateStruct(v)
+	if err := json.NewDecoder(c.Request.Body).Decode(v); err != nil {
+		return bodyError(err)
+	}
+	return validationError(validateStruct(v))
 }
 
 // BindQuery binds the query parameters to the provided struct.
@@ -234,9 +234,9 @@ func (c *Context) BindQuery(v interface{}) error {
 		return err
 	}
 	if err := bindData(v, c.Request.URL.Query(), "query"); err != nil {
-		return err
+		return NewHTTPError(http.StatusBadRequest, "invalid query parameters").SetInternal(err)
 	}
-	return validateStruct(v)
+	return validationError(validateStruct(v))
 }
 
 // BindForm binds the form parameters to the provided struct.
@@ -245,12 +245,31 @@ func (c *Context) BindForm(v interface{}) error {
 		return err
 	}
 	if err := c.Request.ParseForm(); err != nil {
-		return err
+		return bodyError(err)
 	}
 	if err := bindData(v, c.Request.Form, "form"); err != nil {
-		return err
+		return NewHTTPError(http.StatusBadRequest, "invalid form fields").SetInternal(err)
 	}
-	return validateStruct(v)
+	return validationError(validateStruct(v))
+}
+
+// bodyError turns a request-body read or decode failure into a client
+// error. The decoder's message stays internal: it can quote request data.
+func bodyError(err error) error {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return NewHTTPError(http.StatusRequestEntityTooLarge).SetInternal(err)
+	}
+	return NewHTTPError(http.StatusBadRequest, "invalid request body").SetInternal(err)
+}
+
+// validationError marks a failed validate tag as a 400. Its message names
+// only the struct field and the rule, so it is safe to show the client.
+func validationError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return NewHTTPError(http.StatusBadRequest, err.Error()).SetInternal(err)
 }
 
 func checkPtr(v interface{}) error {
