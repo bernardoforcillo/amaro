@@ -8,19 +8,28 @@ import (
 	"github.com/bernardoforcillo/amaro/addons/sessions"
 )
 
-// SessionAuthConfig holds configuration for session-based auth.
+// SessionAuthConfig configures SessionAuthWithConfig. T is the session data
+// type and must match the T used with sessions.Start.
 type SessionAuthConfig[T any] struct {
-	// Validator checks if the session data indicates an authenticated user.
+	// Validator reports whether the session data belongs to an authenticated
+	// user, for example by checking that a user ID is present. It is
+	// required: SessionAuthWithConfig panics if it is nil.
 	Validator func(data T, c *amaro.Context) (bool, error)
 
-	// ErrorHandler handles errors (e.g., session not found).
+	// ErrorHandler is called when there is no session in the context, the
+	// Validator returns false, or the Validator returns an error; its return
+	// value is returned by the middleware. The default ignores err and
+	// returns a 401 *amaro.HTTPError ("Unauthorized").
 	ErrorHandler func(c *amaro.Context, err error) error
 
-	// Skipper skips middleware.
+	// Skipper, if it returns true, lets the request through unauthenticated.
+	// The default never skips.
 	Skipper func(c *amaro.Context) bool
 }
 
-// DefaultSessionAuthConfig returns defaults.
+// DefaultSessionAuthConfig returns the defaults SessionAuth starts from: a
+// Skipper that never skips, an ErrorHandler that returns a 401
+// *amaro.HTTPError, and no Validator.
 func DefaultSessionAuthConfig[T any]() SessionAuthConfig[T] {
 	return SessionAuthConfig[T]{
 		Skipper: func(c *amaro.Context) bool { return false },
@@ -30,15 +39,28 @@ func DefaultSessionAuthConfig[T any]() SessionAuthConfig[T] {
 	}
 }
 
-// SessionAuth returns a middleware that checks for a valid session.
-// It assumes sessions.Start middleware is already applied.
+// SessionAuth returns a middleware that requires a session whose data
+// validator accepts, answering 401 otherwise. It reads the session that the
+// sessions addon's Start middleware placed in the context, so sessions.Start
+// must run before it, with the same type parameter T; without it every
+// request is rejected. See SessionAuthWithConfig for details.
+//
+// Session cookies are sent automatically by browsers, so routes protected
+// this way also need CSRF protection for state-changing requests.
 func SessionAuth[T any](validator func(data T, c *amaro.Context) (bool, error)) amaro.Middleware {
 	config := DefaultSessionAuthConfig[T]()
 	config.Validator = validator
 	return SessionAuthWithConfig(config)
 }
 
-// SessionAuthWithConfig returns middleware with custom config.
+// SessionAuthWithConfig returns a session-authentication middleware
+// configured by config. It panics if config.Validator is nil; a nil Skipper
+// or ErrorHandler takes the default.
+//
+// For each request it fetches the session with sessions.Get[T]. If there is
+// none, or the Validator returns false or an error, it returns whatever
+// config.ErrorHandler returns (a 401 by default) and the handler does not
+// run. Otherwise it calls the next handler.
 func SessionAuthWithConfig[T any](config SessionAuthConfig[T]) amaro.Middleware {
 	if config.Validator == nil {
 		panic("SessionAuth: validator function is required")

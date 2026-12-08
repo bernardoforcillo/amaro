@@ -10,11 +10,17 @@ import (
 	"github.com/bernardoforcillo/amaro"
 )
 
-// CachedResponse stores the response data.
+// CachedResponse is a response captured by [CachePage]. The middleware
+// gob-encodes it and stores the resulting []byte in the [Cache], so a value
+// written under the same key by anything else is ignored on lookup.
 type CachedResponse struct {
+	// StatusCode is the status the handler wrote (200 if it wrote none).
 	StatusCode int
-	Headers    http.Header
-	Body       []byte
+	// Headers is a copy of the response headers as they were when the
+	// handler returned, replayed on every cache hit.
+	Headers http.Header
+	// Body is the complete response body.
+	Body []byte
 }
 
 // responseRecorder captures the response status, headers, and body for caching.
@@ -34,15 +40,45 @@ func (r *responseRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
-// KeyGenerator allows customizing the cache key.
+// KeyGenerator computes the cache key for a request in [CachePage]. Two
+// requests with the same key receive the same cached response, so a custom
+// generator must include every request attribute the response depends on
+// (for example the user ID for per-user pages, or Accept-Encoding when a
+// compression middleware runs inside the cache). Prefix keys to avoid
+// collisions with other users of the same [Cache].
 type KeyGenerator func(c *amaro.Context) string
 
+// DefaultKeyGenerator is the [KeyGenerator] used when [CachePage] is given
+// none. It returns "route_cache:" followed by the request URL as received by
+// the server (normally the path and query string, e.g.
+// "route_cache:/items?page=2"). It ignores headers and cookies.
 func DefaultKeyGenerator(c *amaro.Context) string {
 	return "route_cache:" + c.Request.URL.String()
 }
 
-// CachePage returns a middleware that caches the response for a given duration.
-// It uses the Cache interface.
+// CachePage returns a middleware that caches complete responses in store for
+// ttl (zero or less: no expiry). An optional [KeyGenerator] replaces
+// [DefaultKeyGenerator]; only the first one passed is used.
+//
+// Only GET requests are cached; other methods, including HEAD, go straight
+// to the handler. On a miss the handler runs with a writer that both sends
+// the response and records it; the response is stored when the handler
+// returns a nil error and a status below 400 (so 2xx and 3xx responses are
+// cached, 4xx and 5xx are not). On a hit the stored headers, status and body
+// are replayed with an added "X-Cache: HIT" header, and the handler does not
+// run. Entries that fail to decode are treated as misses; an encoding failure
+// is printed to standard output and the response is simply not cached.
+//
+// The recording writer does not implement http.Flusher or http.Hijacker, so
+// do not use CachePage on streaming or websocket routes.
+//
+// Security: every stored header is replayed to every client that hits the
+// same key, including any Set-Cookie header. Headers already set on the
+// writer by outer middleware are captured too, so a session cookie set by
+// sessions.Start would be handed to other clients whichever order the two
+// middlewares run in. Use CachePage only on public responses that are
+// identical for all users and on routes without cookie-setting middleware,
+// or supply a [KeyGenerator] that separates users.
 func CachePage(store Cache, ttl time.Duration, keyGen ...KeyGenerator) amaro.Middleware {
 	getKey := DefaultKeyGenerator
 	if len(keyGen) > 0 {

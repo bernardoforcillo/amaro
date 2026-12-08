@@ -8,20 +8,28 @@ import (
 	"strings"
 )
 
-// CommentParser parses Go source files to extract struct documentation
+// CommentParser extracts the doc comments of Go type declarations from
+// source files, so they can be used as schema descriptions. It reads source
+// code at run time, so the files must be present on the machine running the
+// program (they usually are not inside a deployed binary's container).
 type CommentParser struct {
-	TypeDocs map[string]string // Struct Name -> Doc Comment
+	// TypeDocs maps a type name to its doc comment, with surrounding white
+	// space trimmed. Names are unqualified, so same-named types from
+	// different packages overwrite each other.
+	TypeDocs map[string]string
 }
 
-// NewCommentParser creates a new parser
+// NewCommentParser returns a CommentParser with an empty TypeDocs map.
 func NewCommentParser() *CommentParser {
 	return &CommentParser{
 		TypeDocs: make(map[string]string),
 	}
 }
 
-// ParseDocs parses all Go files in the given directory and subdirectories
-// This is a simplified version scanning only the provided root path
+// ParseDocs parses every .go file in the directory root, test files
+// included, and records the doc comment of each type declared there in
+// TypeDocs, including unexported types. Subdirectories are not scanned. It
+// returns the first parse error, if any.
 func (cp *CommentParser) ParseDocs(root string) error {
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, root, func(fi os.FileInfo) bool {
@@ -42,9 +50,12 @@ func (cp *CommentParser) ParseDocs(root string) error {
 	return nil
 }
 
-// RegisterDocs updates the generator's internal schemas with comments if available
-// This requires the Generator to have access to the parser or TypeDocs.
-// For simplicity, we can just export a function to apply docs to a Generator.
+// ApplyComments parses the Go files in the directory root with a
+// [CommentParser] and sets the Description of every schema in
+// gen.Spec.Components.Schemas whose name matches a type declared there to
+// that type's doc comment. Call it after all routes are registered, since
+// only schemas that already exist are updated. It returns any parse error,
+// leaving the schemas unchanged.
 func ApplyComments(gen *Generator, root string) error {
 	cp := NewCommentParser()
 	if err := cp.ParseDocs(root); err != nil {

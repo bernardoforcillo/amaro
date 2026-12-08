@@ -33,9 +33,11 @@ import (
 	"github.com/bernardoforcillo/amaro"
 )
 
-// Config configures the frontend handler.
+// Config configures [Register] and [Handler].
 type Config struct {
-	// Dist is the `vite build` output directory (containing index.html).
+	// Dist is the `vite build` output directory (containing index.html),
+	// usually an embed.FS narrowed with fs.Sub. Required unless DevServer
+	// is set.
 	Dist fs.FS
 
 	// DevServer is the Vite dev server URL, such as http://localhost:5173.
@@ -56,14 +58,22 @@ const (
 	cacheRevalidate = "no-cache"
 )
 
-// Router is satisfied by *amaro.App and *amaro.Group.
+// Router is the part of a route registry that [Register] needs. It is
+// satisfied by *amaro.App and *amaro.Group.
 type Router interface {
 	GET(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error
 	HEAD(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error
 }
 
-// Register serves the frontend on r for GET and HEAD at "/" and every path
-// below it that no other route claims.
+// Register builds the frontend handler with [Handler] and registers it on r
+// for GET and HEAD at "/" and at the catch-all "/*path", so it serves the
+// root and every path below it that no other route claims; the optional
+// middlewares wrap those four routes only. Register more specific routes
+// (such as an /api group) alongside it in any order. It returns the error
+// from Handler or from the first failed route registration.
+//
+// See [Handler] for what is served. Only GET and HEAD are registered, so
+// other methods on unmatched paths still get the router's 404 or 405.
 func Register(r Router, cfg Config, middlewares ...amaro.Middleware) error {
 	h, err := Handler(cfg)
 	if err != nil {
@@ -80,7 +90,35 @@ func Register(r Router, cfg Config, middlewares ...amaro.Middleware) error {
 	return nil
 }
 
-// Handler returns the frontend handler without registering it.
+// Handler returns the frontend handler without registering it, for custom
+// routing. Which mode it uses depends on cfg:
+//
+// With DevServer set, every request is reverse-proxied to the Vite dev
+// server (Dist is ignored), including the websocket Vite uses for hot
+// reload. The browser's Host header is kept, so Vite's server.allowedHosts
+// check still protects the dev server against DNS rebinding, and
+// X-Forwarded-For, -Host and -Proto are set. It returns an error if
+// DevServer is not an absolute URL with a scheme and host.
+//
+// Otherwise it serves the build in Dist, and returns an error if Dist is nil
+// or has no index.html. The request path is cleaned, so ".." cannot escape
+// Dist. For each request:
+//
+//   - an existing file is served with http.ServeFileFS (Content-Type by
+//     extension, Range and conditional requests supported). Files under
+//     AssetsDir, whose names Vite content-hashes, get
+//     "Cache-Control: public, max-age=31536000, immutable"; every other file
+//     gets "Cache-Control: no-cache", so browsers revalidate index.html and
+//     pick up new deployments;
+//   - a missing path whose last segment has an extension, such as
+//     /assets/old-hash.js or /favicon.ico, returns amaro.ErrNotFound, a real
+//     404, rather than HTML that the browser would fail to parse as a script
+//     or image;
+//   - any other path, including "/" and directories, gets index.html with
+//     "Cache-Control: no-cache", so the client-side router (TanStack Router,
+//     React Router...) handles deep links.
+//
+// Directories are never listed.
 func Handler(cfg Config) (amaro.Handler, error) {
 	if cfg.DevServer != "" {
 		return devProxy(cfg.DevServer)

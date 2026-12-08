@@ -24,7 +24,14 @@ const (
 	reset   = "\033[0m"
 )
 
+// LoggerOption configures the Logger middleware.
 type LoggerOption func(*loggerConfig)
+
+// LoggerPrintFunc writes the log line for one finished request. It receives
+// the *log.Logger configured with WithLogger, the time the rest of the chain
+// took, the request's context, and the response status code Logger observed.
+// It runs on the request goroutine after the handler returns, so it should
+// be fast; values stored with c.Set (such as RequestIDKey) are available.
 type LoggerPrintFunc func(logger *log.Logger, duration time.Duration, c *amaro.Context, statusCode int)
 
 type loggerConfig struct {
@@ -32,12 +39,15 @@ type loggerConfig struct {
 	printFunc LoggerPrintFunc
 }
 
+// WithLogger makes Logger write to logger instead of log.Default().
 func WithLogger(logger *log.Logger) LoggerOption {
 	return func(cfg *loggerConfig) {
 		cfg.logger = logger
 	}
 }
 
+// WithLoggerLogFunc replaces the default log line with logFunc, for example
+// to drop the ANSI colours, add the request ID, or emit structured logs.
 func WithLoggerLogFunc(logFunc LoggerPrintFunc) LoggerOption {
 	return func(cfg *loggerConfig) {
 		cfg.printFunc = logFunc
@@ -80,6 +90,24 @@ func methodColor(method string) string {
 	}
 }
 
+// Logger returns a middleware that logs one line per request after the rest
+// of the chain returns. By default it writes to log.Default() a line with
+// the status code and method highlighted with ANSI colour codes, followed by
+// the URL path (without the query string) and the duration. Options replace
+// the destination (WithLogger) or the whole line (WithLoggerLogFunc).
+//
+// The status code is the one passed to WriteHeader before the chain returns,
+// or 200 if none was; a hijacked connection (websocket upgrade) is logged as
+// 101. When a handler returns an error instead of writing a response, the
+// app's error handler writes the error response only after Logger has
+// logged, so such a request is logged with status 200. Logger returns the
+// chain's error unchanged.
+//
+// The response writer it installs passes Flush and Hijack through, so
+// streaming responses and websockets work behind it.
+//
+// Register it with App.Use, right after RequestID, so that every request,
+// including those rejected by later middlewares, is logged.
 func Logger(opts ...LoggerOption) amaro.Middleware {
 	cfg := &loggerConfig{
 		logger: log.Default(),

@@ -36,7 +36,13 @@ type SecureConfig struct {
 	PermissionsPolicy string
 }
 
-// DefaultSecureConfig returns headers that suit most applications.
+// DefaultSecureConfig returns headers that suit most applications:
+// X-XSS-Protection "0", X-Content-Type-Options "nosniff", X-Frame-Options
+// "SAMEORIGIN", HSTS with a max-age of one year and includeSubDomains,
+// Referrer-Policy "strict-origin-when-cross-origin" and
+// Cross-Origin-Opener-Policy "same-origin". It sets no
+// Content-Security-Policy or Permissions-Policy: start from this value and
+// add the policies your app needs.
 func DefaultSecureConfig() SecureConfig {
 	return SecureConfig{
 		XSSProtection:           "0",
@@ -49,7 +55,19 @@ func DefaultSecureConfig() SecureConfig {
 }
 
 // Secure sets security headers on every response. With no argument it uses
-// DefaultSecureConfig; a config passed in replaces the defaults entirely.
+// DefaultSecureConfig; a config passed in replaces the defaults entirely,
+// so build it from DefaultSecureConfig to keep them. Only the first config
+// is used. Header values are computed once, when Secure is called.
+//
+// The headers are set before the next handler runs, so a handler can
+// override or delete any of them for its own response.
+// Strict-Transport-Security is sent only on HTTPS requests: when the
+// connection uses TLS or the request carries X-Forwarded-Proto: https. Enabling HSTS (especially
+// with preload) commits browsers to HTTPS for the whole max-age, for every
+// subdomain unless HSTSExcludeSubdomains is set.
+//
+// Register it early with App.Use, so that error responses written by later
+// middlewares and the app's error handler carry the headers too.
 func Secure(config ...SecureConfig) amaro.Middleware {
 	cfg := DefaultSecureConfig()
 	if len(config) > 0 {

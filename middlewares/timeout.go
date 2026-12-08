@@ -34,7 +34,7 @@ func putBuffer(b *bytes.Buffer) {
 	}
 }
 
-// TimeoutOption configures the Timeout middleware.
+// TimeoutOption configures the Timeout middleware; see WithTimeoutMaxBuffer.
 type TimeoutOption func(*timeoutConfig)
 
 type timeoutConfig struct {
@@ -43,7 +43,9 @@ type timeoutConfig struct {
 
 // WithTimeoutMaxBuffer sets how many bytes of a response Timeout buffers
 // before streaming it straight to the client. Once a response streams, the
-// timeout stops applying to it. The default is DefaultTimeoutMaxBuffer.
+// timeout stops applying to it. The default is DefaultTimeoutMaxBuffer;
+// values of zero or less keep it. A larger buffer lets the timeout cover
+// larger responses at the cost of memory per in-flight request.
 func WithTimeoutMaxBuffer(n int) TimeoutOption {
 	return func(c *timeoutConfig) {
 		if n > 0 {
@@ -193,6 +195,20 @@ func copyHeader(dst, src http.Header) {
 //
 // A panic in the handler is re-raised on the request goroutine, with the
 // handler's stack attached, so the app's Recovery middleware handles it.
+//
+// The rest of the chain runs on a separate goroutine with a copy of the
+// amaro.Context, so values it stores with c.Set are not visible to
+// middlewares outside Timeout. After a timeout that goroutine keeps running
+// until the handler returns: handlers should watch c.Request.Context(),
+// whose cancellation cause is context.DeadlineExceeded, and stop work. If
+// the handler returns an error before it has streamed anything, its
+// buffered output is discarded and the error is returned for the app's
+// error handler to render.
+//
+// Place Timeout as close to the handler as possible, usually on the route
+// itself, after logging, security and authentication middlewares. It does
+// not bound reading the request body or the time to send the response; use
+// the server's ReadTimeout and WriteTimeout for that.
 func Timeout(timeout time.Duration, opts ...TimeoutOption) amaro.Middleware {
 	cfg := timeoutConfig{maxBuffer: DefaultTimeoutMaxBuffer}
 	for _, opt := range opts {

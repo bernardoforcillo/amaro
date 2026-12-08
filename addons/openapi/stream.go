@@ -2,8 +2,12 @@ package openapi
 
 import "github.com/bernardoforcillo/amaro"
 
-// WrapStream registers a handler as a streaming endpoint (text/event-stream) in the OpenAPI spec.
-// It returns the original handler unchanged.
+// WrapStream records a streaming operation for method and path in g's
+// document, with path as its summary and a single "200" response whose
+// content is a "text/event-stream" string, and returns handler unchanged.
+// Use it with handlers built on the streaming addon's StreamSSE. As with
+// [Generator.AddRoute], an existing operation for the same method and path
+// is replaced.
 func WrapStream(g *Generator, method, path string, handler amaro.Handler) amaro.Handler {
 	op := Operation{
 		Summary: path,

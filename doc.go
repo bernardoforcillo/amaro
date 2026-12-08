@@ -13,6 +13,23 @@
 // a status and message to the client; any other error is logged and the
 // client receives only the status text.
 //
+// New does not pick a router: pass one with WithRouter, normally
+// routers.NewTrieRouter from the routers package.
+//
+// # Middlewares
+//
+// A Middleware wraps a Handler. Middlewares added with App.Use run for
+// every request, in the order added, including requests that match no
+// route. Group middlewares (Group.Use) and route middlewares (the extra
+// arguments of GET, POST, ...) run after them, only for the matched route.
+// Register middlewares before routes and before serving.
+//
+// # Context lifetime
+//
+// Each request gets a *Context from a pool. It is recycled when the request
+// ends, so do not keep it, or slices and maps taken from it, after the
+// handler returns; give goroutines a Context.Clone instead.
+//
 // # Secure by default
 //
 // New enables panic recovery, a 4 MiB request-body limit (WithMaxBodyBytes)

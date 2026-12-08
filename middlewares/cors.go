@@ -8,38 +8,57 @@ import (
 	"github.com/bernardoforcillo/amaro"
 )
 
-// CORSConfig defines the configuration for the CORS middleware.
+// CORSConfig configures the CORS middleware. Zero-valued fields keep the
+// values from DefaultCORSConfig.
 type CORSConfig struct {
-	// AllowOrigins is a list of origins a cross-domain request can be executed from.
-	// If the special "*" value is present in the list, all origins will be allowed.
-	// Default value is []string{"*"}.
+	// AllowOrigins lists the origins (scheme://host[:port], matched exactly)
+	// allowed to make cross-origin requests. The special value "*" allows
+	// every origin and is sent back literally as Access-Control-Allow-Origin:
+	// *. The default is []string{"*"}.
 	AllowOrigins []string
 
-	// AllowOriginFunc is a custom function to validate the origin. It takes the origin as an argument
-	// and returns true if allowed or false otherwise. If this function is set, AllowOrigins is ignored.
+	// AllowOriginFunc, if set, decides whether an origin is allowed and
+	// replaces AllowOrigins entirely. An allowed origin is reflected back in
+	// Access-Control-Allow-Origin, so the function must only accept origins
+	// you trust, especially together with AllowCredentials.
 	AllowOriginFunc func(origin string) bool
 
-	// AllowMethods is a list of methods the client is allowed to use with cross-domain requests.
-	// Default value is allowedMethodsDefault.
+	// AllowMethods is sent in Access-Control-Allow-Methods on preflight
+	// responses. The default is GET, HEAD, PUT, PATCH, POST and DELETE.
 	AllowMethods []string
 
-	// AllowHeaders is a list of non-simple headers the client is allowed to use with cross-domain requests.
+	// AllowHeaders is sent in Access-Control-Allow-Headers on preflight
+	// responses: the request headers a cross-origin caller may send. The
+	// default is Origin, Content-Length, Content-Type and Authorization.
 	AllowHeaders []string
 
-	// AllowCredentials indicates whether the request can include user credentials like
-	// cookies, HTTP authentication or client side SSL certificates.
+	// AllowCredentials sends Access-Control-Allow-Credentials: true, letting
+	// browsers include cookies, HTTP authentication or client certificates
+	// and expose the response to the calling page. It cannot be combined with
+	// AllowOrigins "*" (CORS panics) unless AllowOriginFunc is set. The
+	// default is false.
 	AllowCredentials bool
 
-	// ExposeHeaders indicates which headers are safe to expose to the API of a CORS API specification.
+	// ExposeHeaders is sent in Access-Control-Expose-Headers: the response
+	// headers, beyond the CORS-safelisted ones, that the calling page may
+	// read. The default is none.
 	ExposeHeaders []string
 
-	// MaxAge indicates how long (in seconds) the results of a preflight request
-	// can be cached.
+	// MaxAge is how long, in seconds, browsers may cache a preflight result
+	// (Access-Control-Max-Age). The default is 86400 (one day); values of
+	// zero or less keep the default.
 	MaxAge int
 }
 
 var allowedMethodsDefault = []string{"GET", "HEAD", "PUT", "PATCH", "POST", "DELETE"}
 
+// DefaultCORSConfig returns the configuration CORS uses when called without
+// arguments: every origin allowed ("*") without credentials; methods GET,
+// HEAD, PUT, PATCH, POST and DELETE; request headers Origin, Content-Length,
+// Content-Type and Authorization; and a preflight cache of 86400 seconds.
+//
+// Allowing every origin is only appropriate for public APIs that do not rely
+// on cookies or other ambient credentials.
 func DefaultCORSConfig() CORSConfig {
 	return CORSConfig{
 		AllowOrigins: []string{"*"},
@@ -49,7 +68,31 @@ func DefaultCORSConfig() CORSConfig {
 	}
 }
 
-// CORS returns a Cross-Origin Resource Sharing middleware.
+// CORS returns a Cross-Origin Resource Sharing middleware. With no argument
+// it uses DefaultCORSConfig. A config passed in is merged field by field over
+// the defaults: empty slices, a nil AllowOriginFunc and a MaxAge of zero or
+// less keep the default value, so the defaults cannot be cleared this way.
+// Only the first config is used.
+//
+// CORS panics at startup if AllowCredentials is combined with an
+// AllowOrigins list containing "*" and no AllowOriginFunc: that would let
+// any website make logged-in requests as your users and read the responses.
+//
+// On every request it adds Vary: Origin. If the request's Origin is allowed,
+// it sets Access-Control-Allow-Origin (the origin itself, or "*" when "*" is
+// listed), Access-Control-Allow-Credentials when AllowCredentials is set,
+// and Access-Control-Expose-Headers. Every OPTIONS request is treated as a
+// preflight and answered directly with 204 No Content, carrying
+// Access-Control-Allow-Methods, -Allow-Headers and -Max-Age when the origin
+// is allowed; OPTIONS handlers behind CORS never run. Other requests always
+// continue to the next handler: CORS does not reject them, it only withholds
+// the headers, and the browser then refuses to expose the response to the
+// calling page. Server-side protection against cross-site writes is the job
+// of CSRF.
+//
+// Register it with App.Use, before authentication middlewares, so that
+// preflight requests are answered even for routes that require credentials
+// and even for paths with no OPTIONS route.
 func CORS(config ...CORSConfig) amaro.Middleware {
 	cfg := DefaultCORSConfig()
 	if len(config) > 0 {

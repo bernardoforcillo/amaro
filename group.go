@@ -6,13 +6,22 @@ import (
 	"strings"
 )
 
-// Group represents a route group with a common path prefix and shared middlewares.
+// Group registers routes under a common path prefix with shared
+// middlewares. Create one with App.Group or Group.Group.
+//
+// For a request to a group route, the App's middlewares run first, then the
+// group's (in the order of Use), then the route's own. Group middlewares are
+// compiled into each route when it is registered, so they only run for
+// routes that matched: a 404 inside the prefix does not run them.
 type Group struct {
 	prefix      string
 	router      Router
 	middlewares []Middleware
 }
 
+// NewGroup returns a Group with no middlewares that registers routes on
+// router under prefix. Router implementations call it from their Group
+// method; applications use App.Group instead.
 func NewGroup(prefix string, router Router) *Group {
 	return &Group{
 		prefix:      prefix,
@@ -21,15 +30,18 @@ func NewGroup(prefix string, router Router) *Group {
 	}
 }
 
-// Use adds a middleware to the group. It applies to routes registered on
-// the group (and on groups created from it) after this call, so call Use
-// before registering routes.
+// Use adds a middleware to the group. It applies only to routes registered
+// on the group after this call, and to sub-groups created after it (a
+// sub-group copies the parent's middlewares when it is created), so call
+// Use before registering routes.
 func (g *Group) Use(middleware Middleware) {
 	g.middlewares = append(g.middlewares, middleware)
 }
 
-// Add registers a route under the group's prefix. The group's middlewares
-// run first, then the route's own.
+// Add registers handler for method at the group's prefix followed by path
+// (the two are concatenated as is, so start path with "/"). The group's
+// middlewares run first, then the route's own, all after the App's
+// middlewares. It returns the Router's error.
 func (g *Group) Add(method, path string, handler Handler, middlewares ...Middleware) error {
 	var fullPath strings.Builder
 	fullPath.Grow(len(g.prefix) + len(path)) // Pre-allocate capacity
@@ -44,35 +56,51 @@ func (g *Group) Add(method, path string, handler Handler, middlewares ...Middlew
 	return g.router.Add(method, fullPath.String(), handler, middlewares...)
 }
 
+// GET registers handler for GET requests to the group's prefix plus path.
+// The group's middlewares run before the route's own. See Add.
 func (g *Group) GET(path string, handler Handler, middlewares ...Middleware) error {
 	return g.Add(http.MethodGet, path, handler, middlewares...)
 }
 
+// POST registers handler for POST requests to the group's prefix plus path.
+// The group's middlewares run before the route's own. See Add.
 func (g *Group) POST(path string, handler Handler, middlewares ...Middleware) error {
 	return g.Add(http.MethodPost, path, handler, middlewares...)
 }
 
+// PUT registers handler for PUT requests to the group's prefix plus path.
+// The group's middlewares run before the route's own. See Add.
 func (g *Group) PUT(path string, handler Handler, middlewares ...Middleware) error {
 	return g.Add(http.MethodPut, path, handler, middlewares...)
 }
 
+// DELETE registers handler for DELETE requests to the group's prefix plus
+// path. The group's middlewares run before the route's own. See Add.
 func (g *Group) DELETE(path string, handler Handler, middlewares ...Middleware) error {
 	return g.Add(http.MethodDelete, path, handler, middlewares...)
 }
 
+// PATCH registers handler for PATCH requests to the group's prefix plus
+// path. The group's middlewares run before the route's own. See Add.
 func (g *Group) PATCH(path string, handler Handler, middlewares ...Middleware) error {
 	return g.Add(http.MethodPatch, path, handler, middlewares...)
 }
 
+// OPTIONS registers handler for OPTIONS requests to the group's prefix plus
+// path. The group's middlewares run before the route's own. See Add.
 func (g *Group) OPTIONS(path string, handler Handler, middlewares ...Middleware) error {
 	return g.Add(http.MethodOptions, path, handler, middlewares...)
 }
 
+// HEAD registers handler for HEAD requests to the group's prefix plus path.
+// The group's middlewares run before the route's own. See Add.
 func (g *Group) HEAD(path string, handler Handler, middlewares ...Middleware) error {
 	return g.Add(http.MethodHead, path, handler, middlewares...)
 }
 
-// Any registers a route that matches all standard HTTP methods.
+// Any registers handler under the group's prefix for each standard method:
+// GET, POST, PUT, DELETE, PATCH, OPTIONS and HEAD. It stops at, and
+// returns, the first registration error.
 func (g *Group) Any(path string, handler Handler, middlewares ...Middleware) error {
 	methods := []string{
 		http.MethodGet,
@@ -112,18 +140,25 @@ func (g *Group) Mount(path string, handler http.Handler, middlewares ...Middlewa
 	return g.Any(wildcardPath, h, middlewares...)
 }
 
-// Group creates a sub-group. It inherits the middlewares g has now; later
-// Use calls on either group do not affect the other.
+// Group creates a sub-group under g's prefix followed by prefix. It
+// inherits the middlewares g has now; later Use calls on either group do
+// not affect the other.
 func (g *Group) Group(prefix string) *Group {
 	sub := NewGroup(g.prefix+prefix, g.router)
 	sub.middlewares = append(sub.middlewares, g.middlewares...)
 	return sub
 }
 
+// Find returns the route registered for method at the group's prefix plus
+// path, or an error such as ErrNotFound. Like App.Find, it does not extract
+// path parameters.
 func (g *Group) Find(method, path string) (*Route, error) {
 	return g.router.Find(method, g.calculatePath(path), nil)
 }
 
+// StaticFS serves the files in fs under the group's prefix plus pathPrefix,
+// as App.StaticFS does. The routes are registered on the Router directly,
+// so the group's middlewares do not run for them.
 func (g *Group) StaticFS(pathPrefix string, fs fs.FS) {
 	g.router.StaticFS(g.calculatePath(pathPrefix), fs)
 }

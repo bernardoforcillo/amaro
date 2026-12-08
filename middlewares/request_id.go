@@ -7,6 +7,8 @@ import (
 	"github.com/bernardoforcillo/amaro"
 )
 
+// RequestIDKey is the context key under which RequestID stores the request's
+// ID as a string; read it with c.Get(middlewares.RequestIDKey).
 const RequestIDKey = "request_id"
 
 // maxRequestIDLen bounds client-supplied request IDs.
@@ -17,6 +19,16 @@ const maxRequestIDLen = 128
 // A client-supplied X-Request-ID (from a proxy or the caller) is kept only
 // if it is at most 128 characters of letters, digits and -_.:/ so that it
 // cannot inject arbitrary text into logs; otherwise a new ID is generated.
+// Generated IDs are 32 lowercase hex characters (16 random bytes from
+// crypto/rand).
+//
+// The ID is set as the X-Request-ID response header and stored in the
+// context under RequestIDKey. It never rejects a request. A client can still
+// choose any valid ID, including one already used, so do not treat the ID as
+// unique or as proof of anything.
+//
+// Register it first with App.Use, so that Logger and every later middleware
+// and handler can read the ID.
 func RequestID() amaro.Middleware {
 	return func(next amaro.Handler) amaro.Handler {
 		return func(c *amaro.Context) error {

@@ -101,6 +101,24 @@ func (w *gzipResponseWriter) close() {
 // responses that are already encoded or whose protocol compresses itself
 // (gRPC, gRPC-Web, ConnectRPC streams), bodiless responses (HEAD, 1xx, 204,
 // 304) and hijacked connections. Streaming (Flush) works compressed.
+//
+// A response is compressed when the request's Accept-Encoding header
+// contains "gzip" (quality values are not parsed). The decision is made when
+// the handler first calls WriteHeader or Write, so it sees the headers the
+// handler set: a response with a Content-Encoding header, or with a
+// Content-Type starting with "application/grpc" or "application/connect+",
+// is sent unchanged. A compressed response gets Content-Encoding: gzip and
+// Vary: Accept-Encoding, and loses its Content-Length.
+//
+// The response writer it installs implements http.Flusher (flushing the
+// gzip stream) and http.Hijacker, so server-sent events and websocket
+// upgrades work behind it; a hijack after compressed output has started
+// fails. If the handler returns an error before writing anything, the app's
+// error handler writes an uncompressed response.
+//
+// Place it after Logger and the security middlewares. Compressing responses
+// that mix secrets (such as CSRF tokens) with attacker-controlled input can
+// expose them to BREACH-style attacks.
 func Compress() amaro.Middleware {
 	return func(next amaro.Handler) amaro.Handler {
 		return func(c *amaro.Context) error {

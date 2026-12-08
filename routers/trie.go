@@ -43,12 +43,23 @@ func (n *node) clone() *node {
 	return &cp
 }
 
-// TrieRouter is a trie-based router using a map for children.
-// It supports :param and *wildcard parameters.
+// TrieRouter is an amaro.Router built on a prefix tree with one node per
+// path segment and one tree per HTTP method. By default it supports :param
+// and {param} parameters and a trailing *wildcard (see WithConfig).
+//
+// When several routes could match a segment, a static segment wins over a
+// parameter, and a parameter over a wildcard. The choice is made segment by
+// segment without backtracking: with routes "/users/new" and
+// "/users/:id/edit", the path "/users/new/edit" follows the static "new"
+// branch and is not found. Likewise, with "/a/:id" and "/a/*rest", the path
+// "/a/1/2" follows the parameter and is not found. A trailing slash in the request path is ignored,
+// and a wildcard route such as "/files/*filepath" also matches "/files"
+// itself (with an empty parameter) when that path has no route of its own.
 //
 // The trie is copy-on-write: Add copies the nodes along the path it changes
 // and atomically publishes a new snapshot, so Find never takes a lock and
 // routes can still be registered safely while requests are being served.
+// The zero value is not usable; create one with NewTrieRouter.
 type TrieRouter struct {
 	root              atomic.Pointer[map[string]*node] // method -> root node
 	globalMiddlewares []amaro.Middleware
@@ -56,17 +67,19 @@ type TrieRouter struct {
 	mu                sync.Mutex // serializes writers (Use, Add)
 }
 
-// TrieRouterOption configures TrieRouter.
+// TrieRouterOption configures a TrieRouter created with NewTrieRouter.
 type TrieRouterOption func(*TrieRouter)
 
-// WithConfig sets the router configuration.
+// WithConfig sets the route path syntax: config's ParamParser and
+// WildcardParser decide which segments of a registered path are parameters
+// and wildcards. The default is amaro.DefaultRouterConfig.
 func WithConfig(config amaro.RouterConfig) TrieRouterOption {
 	return func(r *TrieRouter) {
 		r.config = config
 	}
 }
 
-// NewTrieRouter creates a new instance of TrieRouter.
+// NewTrieRouter returns an empty TrieRouter configured by opts.
 func NewTrieRouter(opts ...TrieRouterOption) *TrieRouter {
 	r := &TrieRouter{
 		config: amaro.DefaultRouterConfig(),
@@ -79,15 +92,26 @@ func NewTrieRouter(opts ...TrieRouterOption) *TrieRouter {
 	return r
 }
 
-// Use adds a global middleware to the router.
-// Note: These middlewares are applied to all routes registered AFTER calling Use.
-// They are wrapped around the handler in Add.
+// Use adds a router-level middleware. It is compiled into every route
+// registered after the call, before the route's own middlewares; routes
+// added earlier are not affected, and unlike App.Use it does not run for
+// requests that match no route. Most applications want App.Use instead.
 func (r *TrieRouter) Use(middleware amaro.Middleware) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.globalMiddlewares = append(r.globalMiddlewares, middleware)
 }
 
+// Add registers handler for method and path. The router's middlewares (see
+// Use) and then middlewares are compiled around handler once, here, so
+// there is no per-request cost.
+//
+// A missing leading slash is added, and empty segments and a trailing slash
+// are ignored. Registering the same method and path again replaces the
+// earlier route. It returns an error, and leaves the router unchanged, if a
+// parameter or wildcard at the same position was registered under a
+// different name, such as "/users/:id" and "/users/:name/posts". Add is
+// safe to call concurrently with Find and other Add calls.
 func (r *TrieRouter) Add(method, path string, handler amaro.Handler, middlewares ...amaro.Middleware) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -181,6 +205,11 @@ func (r *TrieRouter) Add(method, path string, handler amaro.Handler, middlewares
 	return nil
 }
 
+// Find returns the route matching method and path, or amaro.ErrNotFound.
+// When ctx is not nil, the captured path parameters are appended to it with
+// AddParam (on failure some may already have been appended). A wildcard
+// captures the rest of the path without its leading slash. Find takes no
+// lock and does not allocate; it is safe for concurrent use.
 func (r *TrieRouter) Find(method, path string, ctx *amaro.Context) (*amaro.Route, error) {
 	n, ok := (*r.root.Load())[method]
 	if !ok {
@@ -263,6 +292,10 @@ func (r *TrieRouter) Find(method, path string, ctx *amaro.Context) (*amaro.Route
 	return nil, amaro.ErrNotFound
 }
 
+// Routes returns a copy of every registered route, sorted by method and
+// then by path segment, with static segments before parameters and
+// wildcards. It reads a consistent snapshot and is safe to call while
+// routes are being added.
 func (r *TrieRouter) Routes() []amaro.Route {
 	roots := *r.root.Load()
 
@@ -306,6 +339,10 @@ func walkNode(n *node, routes *[]amaro.Route) {
 	walkNode(n.catchAllNode, routes)
 }
 
+// StaticFS serves the files in fsys under pathPrefix by registering an
+// amaro.StaticHandler for GET and HEAD on pathPrefix and
+// pathPrefix+"/*filepath". Router middlewares added with Use apply. Errors
+// from Add, such as a conflicting wildcard name, are ignored.
 func (r *TrieRouter) StaticFS(pathPrefix string, fsys fs.FS) {
 	handler := amaro.StaticHandler(amaro.StaticConfig{
 		Root:   fsys,
@@ -321,27 +358,50 @@ func (r *TrieRouter) StaticFS(pathPrefix string, fsys fs.FS) {
 	r.Add(http.MethodHead, wildcardPath, handler)
 }
 
+// GET registers handler for GET requests to path. The router's middlewares
+// run before the route's own. See Add.
 func (r *TrieRouter) GET(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error {
 	return r.Add(http.MethodGet, path, handler, middlewares...)
 }
+
+// POST registers handler for POST requests to path. The router's
+// middlewares run before the route's own. See Add.
 func (r *TrieRouter) POST(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error {
 	return r.Add(http.MethodPost, path, handler, middlewares...)
 }
+
+// PUT registers handler for PUT requests to path. The router's middlewares
+// run before the route's own. See Add.
 func (r *TrieRouter) PUT(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error {
 	return r.Add(http.MethodPut, path, handler, middlewares...)
 }
+
+// DELETE registers handler for DELETE requests to path. The router's
+// middlewares run before the route's own. See Add.
 func (r *TrieRouter) DELETE(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error {
 	return r.Add(http.MethodDelete, path, handler, middlewares...)
 }
+
+// PATCH registers handler for PATCH requests to path. The router's
+// middlewares run before the route's own. See Add.
 func (r *TrieRouter) PATCH(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error {
 	return r.Add(http.MethodPatch, path, handler, middlewares...)
 }
+
+// OPTIONS registers handler for OPTIONS requests to path. The router's
+// middlewares run before the route's own. See Add.
 func (r *TrieRouter) OPTIONS(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error {
 	return r.Add(http.MethodOptions, path, handler, middlewares...)
 }
+
+// HEAD registers handler for HEAD requests to path. The router's
+// middlewares run before the route's own. See Add.
 func (r *TrieRouter) HEAD(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error {
 	return r.Add(http.MethodHead, path, handler, middlewares...)
 }
+
+// Group returns an amaro.Group that registers routes on r under prefix,
+// with no middlewares of its own.
 func (r *TrieRouter) Group(prefix string) *amaro.Group {
 	return amaro.NewGroup(prefix, r)
 }

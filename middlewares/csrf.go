@@ -24,6 +24,12 @@ var ErrCrossOriginRequest = amaro.NewHTTPError(http.StatusForbidden, "cross-orig
 // panics at startup.
 //
 // GET, HEAD and OPTIONS are never checked, so they must not change state.
+//
+// A rejected request gets ErrCrossOriginRequest, a 403 *amaro.HTTPError
+// rendered by the app's error handler, and the handler does not run.
+// Register it with App.Use, before authentication and handlers. A frontend
+// that CORS allows from another origin must also be listed here, or its
+// state-changing requests are rejected.
 func CSRF(trustedOrigins ...string) amaro.Middleware {
 	p := http.NewCrossOriginProtection()
 	for _, origin := range trustedOrigins {

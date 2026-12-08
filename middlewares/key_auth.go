@@ -8,27 +8,44 @@ import (
 	"github.com/bernardoforcillo/amaro"
 )
 
-// KeyAuthConfig holds the configuration for Key Auth middleware.
+// KeyAuthConfig configures KeyAuthWithConfig.
 type KeyAuthConfig struct {
-	// KeyLookup is a string in the form of "header:Key-Name", "query:Key-Name", or "cookie:Key-Name".
-	// Default is "header:X-API-Key".
+	// KeyLookup says where to read the key, as "source:name" with source
+	// "header", "query" or "cookie", for example "header:X-API-Key",
+	// "query:api_key" or "cookie:api_key". DefaultKeyAuthConfig sets
+	// "header:X-API-Key". KeyAuthWithConfig does not fill in an empty value:
+	// an empty or malformed KeyLookup makes every request fail with
+	// "invalid key lookup configuration".
+	//
+	// Prefer a header: keys in query strings end up in access logs, browser
+	// history and Referer headers.
 	KeyLookup string
 
-	// AuthScheme is the authentication scheme (e.g., "Bearer").
-	// Only used if KeyLookup is "header". Default is "".
+	// AuthScheme, when set, requires a header key to be prefixed with the
+	// scheme and a space (for example "Bearer"), and strips that prefix
+	// before validation. It applies to header lookups only. The default is
+	// empty: the whole header value is the key.
 	AuthScheme string
 
-	// Validator is the function to validate the key.
+	// Validator reports whether key is valid. It is required:
+	// KeyAuthWithConfig panics if it is nil. Compare keys in constant time
+	// (crypto/subtle.ConstantTimeCompare).
 	Validator func(key string, c *amaro.Context) (bool, error)
 
-	// ErrorHandler is called when an error occurs during key validation.
+	// ErrorHandler is called when the key is missing, has the wrong scheme,
+	// is rejected by the Validator, or the Validator returns an error; its
+	// return value is returned by the middleware. The default returns an
+	// *amaro.HTTPError with status 401 whose message is err's text.
 	ErrorHandler func(c *amaro.Context, err error) error
 
-	// Skipper defines a function to skip middleware.
+	// Skipper, if it returns true, lets the request through unauthenticated.
+	// The default never skips.
 	Skipper func(c *amaro.Context) bool
 }
 
-// DefaultKeyAuthConfig returns a default configuration.
+// DefaultKeyAuthConfig returns the defaults KeyAuth starts from: the key is
+// read from the X-API-Key header, no auth scheme, a Skipper that never skips,
+// an ErrorHandler that returns a 401 *amaro.HTTPError, and no Validator.
 func DefaultKeyAuthConfig() KeyAuthConfig {
 	return KeyAuthConfig{
 		KeyLookup: "header:X-API-Key",
@@ -39,14 +56,28 @@ func DefaultKeyAuthConfig() KeyAuthConfig {
 	}
 }
 
-// KeyAuth returns a Key Auth middleware.
+// KeyAuth returns a middleware that requires an API key in the X-API-Key
+// request header, checked by validator. A missing or rejected key yields a
+// 401 *amaro.HTTPError, rendered by the app's error handler. Use
+// KeyAuthWithConfig to read the key from elsewhere or customise errors.
 func KeyAuth(validator func(key string, c *amaro.Context) (bool, error)) amaro.Middleware {
 	config := DefaultKeyAuthConfig()
 	config.Validator = validator
 	return KeyAuthWithConfig(config)
 }
 
-// KeyAuthWithConfig returns a Key Auth middleware with custom configuration.
+// KeyAuthWithConfig returns an API-key middleware configured by config. It
+// panics if config.Validator is nil; a nil Skipper or ErrorHandler takes the
+// default. KeyLookup is parsed once, here.
+//
+// For each request it extracts the key as KeyLookup describes and calls the
+// Validator. If the key is missing or malformed, the Validator returns false,
+// or the Validator returns an error, the middleware returns whatever
+// config.ErrorHandler returns (a 401 by default) and the handler does not
+// run. Otherwise it calls the next handler.
+//
+// Place it after CORS, so that preflight requests are answered, and before
+// any RBAC or ACL middleware.
 func KeyAuthWithConfig(config KeyAuthConfig) amaro.Middleware {
 	if config.Validator == nil {
 		panic("KeyAuth: validator function is required")

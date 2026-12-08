@@ -15,15 +15,28 @@ type recoveryConfig struct {
 	htmlDebug bool
 }
 
-// WithHTMLDebug enables rendering a pretty HTML debug page for panics.
-// WARNING: Do not use this in production as it exposes stack traces.
+// WithHTMLDebug makes Recovery answer a panic with an HTML page showing the
+// panic value and stack trace, instead of the plain "Internal Server Error".
+//
+// Use it only in development: the page exposes source paths and internal
+// state to whoever triggered the panic.
 func WithHTMLDebug(enabled bool) RecoveryOption {
 	return func(c *recoveryConfig) {
 		c.htmlDebug = enabled
 	}
 }
 
-// Recovery recovers from panics, logs the stack trace, and returns an Internal Server Error.
+// Recovery returns a middleware that recovers from panics in later
+// middlewares and the handler. It prints the panic value and the stack
+// trace (up to 4 KiB) to standard output and responds 500 with the body
+// "Internal Server Error" (or a debug page with WithHTMLDebug); the request
+// then counts as handled and no error reaches the ErrorHandler.
+//
+// New installs Recovery() as the first App middleware, so it also covers
+// the other App middlewares. To use different options, add another
+// Recovery with Use: it runs inside the default one, so it handles panics
+// first. A panic after the response has started cannot change the status
+// already sent.
 func Recovery(opts ...RecoveryOption) Middleware {
 	cfg := &recoveryConfig{htmlDebug: false}
 	for _, opt := range opts {

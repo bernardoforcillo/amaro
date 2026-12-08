@@ -7,13 +7,25 @@ import (
 	"net/http"
 )
 
-// HTTPError represents an error with an associated HTTP status code.
+// HTTPError is an error that carries the HTTP status and the message to send
+// to the client. Return one from a handler (see NewHTTPError) to control
+// the response; the default error handler recognises it even when wrapped
+// with fmt.Errorf and %w.
 type HTTPError struct {
-	Code     int
-	Message  interface{}
+	// Code is the HTTP status code, such as http.StatusBadRequest.
+	Code int
+	// Message is shown to the client by the default error handler when it
+	// is a string; for any other type the client gets the status text. It
+	// must not contain secrets or internal details.
+	Message interface{}
+	// Internal is the underlying cause, for logs only. It is never sent to
+	// the client; the default error handler logs it for 5xx codes. It is
+	// returned by Unwrap, so errors.Is and errors.As see it.
 	Internal error
 }
 
+// Error returns a description of e with its code and message, such as
+// "code=404, message=Not Found". It does not include Internal.
 func (e *HTTPError) Error() string {
 	return fmt.Sprintf("code=%d, message=%v", e.Code, e.Message)
 }
@@ -26,7 +38,10 @@ var ErrNotFound = NewHTTPError(http.StatusNotFound)
 // limit (see WithMaxBodyBytes). It is shared: never modify it.
 var ErrRequestTooLarge = NewHTTPError(http.StatusRequestEntityTooLarge)
 
-// NewHTTPError creates a new HTTPError.
+// NewHTTPError returns an *HTTPError with the status code. The optional
+// message becomes Message (only the first one is used); without it, Message
+// is the standard status text, such as "Not Found". The message is shown to
+// clients, so keep internal details in SetInternal.
 func NewHTTPError(code int, message ...interface{}) *HTTPError {
 	he := &HTTPError{Code: code, Message: http.StatusText(code)}
 	if len(message) > 0 {
@@ -35,13 +50,16 @@ func NewHTTPError(code int, message ...interface{}) *HTTPError {
 	return he
 }
 
-// SetInternal sets the internal error.
+// SetInternal records err as the internal cause of e and returns e, so it
+// can be chained: NewHTTPError(500).SetInternal(err). It modifies e in
+// place; never call it on the shared ErrNotFound or ErrRequestTooLarge.
 func (e *HTTPError) SetInternal(err error) *HTTPError {
 	e.Internal = err
 	return e
 }
 
-// Unwrap returns the internal error.
+// Unwrap returns the internal cause, so errors.Is and errors.As look
+// through an HTTPError.
 func (e *HTTPError) Unwrap() error {
 	return e.Internal
 }
