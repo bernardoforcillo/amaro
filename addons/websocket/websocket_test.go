@@ -37,7 +37,7 @@ func TestWebSocket(t *testing.T) {
 	wsURL := strings.Replace(ts.URL, "http", "ws", 1) + "/ws"
 
 	// 4. Connect Client
-	ws, err := xws.Dial(wsURL, "", "http://localhost/")
+	ws, err := xws.Dial(wsURL, "", ts.URL)
 	if err != nil {
 		t.Fatalf("Failed to connect to websocket: %v", err)
 	}

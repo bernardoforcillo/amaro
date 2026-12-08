@@ -2,6 +2,8 @@ package openapi
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"reflect"
 
@@ -56,15 +58,19 @@ func (g *Generator) Handle(method, path string, handler TypedHandler[any, any]) 
 // "application/json" schema is generated from Res by
 // [Generator.GenerateSchema]. When Req is a struct with at least one field,
 // a required "application/json" request body generated from Req is added
-// too. Req and Res must not be interface types (such as any): their schemas
-// are generated from zero values, and WrapHandler panics on a nil interface.
+// too. When Req or Res is an interface type (such as any), it has no type to
+// reflect: an interface Req adds no request body to the operation, and an
+// interface Res gets an empty response schema, which accepts any value.
 //
-// At request time the returned handler decodes the body with [Bind]; on a
-// decoding error it responds 400 with the text "Invalid Request" and does not
-// call handler. The body is decoded whatever Req is, and an empty body is a
-// decoding error, so a request without a body (a typical GET) is rejected
-// with 400 even when Req is struct{}; use WrapHandler for routes that take a
-// JSON body. If handler returns an error, that error is returned unchanged
+// At request time the returned handler decodes the body with [Bind] into a
+// new Req and passes it to handler. Decoding is skipped, and handler gets
+// Req's zero value, when Req is an empty struct (struct{}) or an interface
+// type, or when the request has no body: Body is nil or http.NoBody,
+// ContentLength is 0, or the body turns out to be empty. A body that is
+// present is always decoded: if it is not valid JSON for Req the handler
+// responds 400 with the text "Invalid Request" and does not call handler.
+// So a GET route with Req struct{} works without a body. If handler
+// returns an error, that error is returned unchanged
 // to amaro's error handling (a handler that already wrote a response may
 // return the result of that write). Otherwise the result is written with
 // status 200 as JSON; a nil *Res is encoded as null.
@@ -94,7 +100,8 @@ func WrapHandler[Req any, Res any](g *Generator, method, path string, handler Ty
 	// For simplicity, always add if not nil/empty struct?
 	// Let's rely on type reflection.
 	reqType := reflect.TypeOf(reqModel)
-	if reqType.Kind() == reflect.Struct && reqType.NumField() > 0 {
+	skipDecode := reqType == nil || (reqType.Kind() == reflect.Struct && reqType.NumField() == 0)
+	if reqType != nil && reqType.Kind() == reflect.Struct && reqType.NumField() > 0 {
 		op.RequestBody = &RequestBody{
 			Description: "Request Body",
 			Required:    true,
@@ -108,9 +115,18 @@ func WrapHandler[Req any, Res any](g *Generator, method, path string, handler Ty
 
 	// 4. Return standard handler
 	return func(c *amaro.Context) error {
-		req, err := Bind[Req](c)
-		if err != nil {
-			return c.String(http.StatusBadRequest, "Invalid Request")
+		req := new(Req)
+		body := c.Request.Body
+		if !skipDecode && body != nil && body != http.NoBody && c.Request.ContentLength != 0 {
+			decoded, err := Bind[Req](c)
+			switch {
+			case err == nil:
+				req = decoded
+			case errors.Is(err, io.EOF):
+				// Empty body of unknown length: keep the zero value.
+			default:
+				return c.String(http.StatusBadRequest, "Invalid Request")
+			}
 		}
 		res, err := handler(c, req)
 		if err != nil {

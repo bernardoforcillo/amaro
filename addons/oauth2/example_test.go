@@ -12,9 +12,11 @@ import (
 )
 
 // ExampleLoginHandler wires the login and callback routes and shows the
-// redirect to the provider. A real StateGenerator must return a fresh random
-// value stored for the browser (for example in its session), and the
-// StateValidator must compare against that stored value.
+// redirect to the provider. It fixes the state only to keep the output
+// stable: leave StateGenerator and StateValidator nil to get a random state
+// checked through a cookie, or make a custom StateGenerator return a fresh
+// random value stored for the browser (for example in its session) and the
+// StateValidator compare against that stored value.
 func ExampleLoginHandler() {
 	cfg := &oauth2.Config{
 		Config: xoauth2.Config{

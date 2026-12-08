@@ -26,14 +26,14 @@ func NewCommentParser() *CommentParser {
 	}
 }
 
-// ParseDocs parses every .go file in the directory root, test files
-// included, and records the doc comment of each type declared there in
+// ParseDocs parses every .go file in the directory root, except _test.go
+// files, and records the doc comment of each type declared there in
 // TypeDocs, including unexported types. Subdirectories are not scanned. It
 // returns the first parse error, if any.
 func (cp *CommentParser) ParseDocs(root string) error {
 	fset := token.NewFileSet()
 	pkgs, err := parser.ParseDir(fset, root, func(fi os.FileInfo) bool {
-		return true
+		return !strings.HasSuffix(fi.Name(), "_test.go")
 	}, parser.ParseComments)
 	if err != nil {
 		return err
