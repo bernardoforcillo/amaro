@@ -173,6 +173,25 @@ gen := openapi.NewGenerator(openapi.Info{
 // ... (see full docs for usage)
 ```
 
+## 📡 gRPC and ConnectRPC
+
+A [ConnectRPC](https://connectrpc.com) handler answers Connect, gRPC and gRPC-Web clients from one `http.Handler`. Mount it with any middleware the service needs:
+
+```go
+app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()), amaro.WithH2C())
+app.Use(middlewares.CSRF())
+
+app.Mount(greetv1connect.NewGreetServiceHandler(&greeter{}), requireAuth)
+
+app.Run(":8080")
+```
+
+- **HTTP/2:** gRPC requires it. `RunTLS` serves HTTP/2 automatically. Behind a proxy that terminates TLS, `WithH2C()` adds HTTP/2 over plain TCP.
+- **Middleware works with RPCs:** `Compress` leaves gRPC and Connect streams alone (they compress themselves). `Timeout` lets streams pass once they start. A `401` from your middleware reaches gRPC clients as `Unauthenticated`.
+- **grpc-gateway** or any mux expecting a stripped prefix: `app.Mount("/api", http.StripPrefix("/api", mux))`.
+
+[`examples/connect`](examples/connect) runs Connect, gRPC and gRPC-Web clients, the official `grpc-go` client included, against an amaro app with `Secure`, `CSRF`, `Compress`, `Timeout` and auth middleware.
+
 ## 🤝 Contributing
 
 Contributions are welcome! Please feel free to submit a Pull Request.
