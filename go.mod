@@ -1,3 +1,5 @@
+// Deprecated: amaro moved to github.com/bernardoforcillo/amaro; see
+// https://github.com/bernardoforcillo/amaro#-migrating-from-buildwithgoamaro
 module github.com/buildwithgo/amaro
 
 go 1.25
