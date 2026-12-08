@@ -1,10 +1,12 @@
 package middlewares_test
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -38,7 +40,8 @@ func TestTimeoutRace(t *testing.T) {
 }
 
 func TestTimeoutPanic(t *testing.T) {
-	// Ensure panic in handler is recovered and returned as error
+	// A panic in the handler goroutine is re-raised on the request goroutine
+	// (where Recovery can catch it) instead of crashing the process.
 	m := middlewares.Timeout(100 * time.Millisecond)
 
 	handler := m(func(c *amaro.Context) error {
@@ -49,13 +52,90 @@ func TestTimeoutPanic(t *testing.T) {
 	w := httptest.NewRecorder()
 	ctx := amaro.NewContext(w, req)
 
-	err := handler(ctx)
-	if err == nil {
-		t.Fatal("Expected error from panic, got nil")
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("expected the handler panic to be re-raised")
+		}
+		if s := fmt.Sprint(r); !strings.Contains(s, "oops") || !strings.Contains(s, "handler goroutine stack") {
+			t.Fatalf("re-raised panic lost its value or stack: %q", s)
+		}
+	}()
+	_ = handler(ctx)
+}
+
+// Through a full app the panic reaches Recovery: the client gets a generic
+// 500 and never sees the panic value.
+func TestTimeoutPanicDoesNotLeak(t *testing.T) {
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	app.Use(middlewares.Timeout(100 * time.Millisecond))
+	app.GET("/boom", func(c *amaro.Context) error {
+		panic("db password is hunter2")
+	})
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest("GET", "/boom", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", w.Code)
 	}
-	expected := "panic in timeout handler: oops"
-	if err.Error() != expected {
-		t.Errorf("Expected error '%s', got '%s'", expected, err.Error())
+	if strings.Contains(w.Body.String(), "hunter2") {
+		t.Fatalf("panic value leaked to client: %q", w.Body.String())
+	}
+}
+
+// Responses larger than the buffer limit stream through instead of being
+// held in memory, and arrive intact.
+func TestTimeoutLargeResponseStreams(t *testing.T) {
+	const limit = 1024
+	big := strings.Repeat("x", 10*limit)
+	var sawBuffered bool
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	app.Use(middlewares.Timeout(time.Second, middlewares.WithTimeoutMaxBuffer(limit)))
+	app.GET("/big", func(c *amaro.Context) error {
+		c.SetHeader("X-Big", "1")
+		c.Writer.WriteHeader(http.StatusAccepted)
+		for i := 0; i < len(big); i += 512 {
+			if _, err := io.WriteString(c.Writer, big[i:i+512]); err != nil {
+				return err
+			}
+		}
+		// After overflowing, headers live on the real writer.
+		sawBuffered = c.Writer.Header().Get("X-Big") == "1"
+		return nil
+	})
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest("GET", "/big", nil))
+	if w.Code != http.StatusAccepted || w.Body.String() != big || w.Header().Get("X-Big") != "1" {
+		t.Fatalf("got %d, %d bytes, X-Big=%q", w.Code, w.Body.Len(), w.Header().Get("X-Big"))
+	}
+	if !sawBuffered {
+		t.Fatal("headers set before overflow were lost")
+	}
+}
+
+// Once the 503 has been sent, the handler's writes fail instead of piling up
+// in memory.
+func TestTimeoutWritesAfterTimeoutFail(t *testing.T) {
+	writeErr := make(chan error, 1)
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	app.Use(middlewares.Timeout(10 * time.Millisecond))
+	app.GET("/slow", func(c *amaro.Context) error {
+		<-c.Request.Context().Done()
+		_, err := c.Writer.Write([]byte("late"))
+		writeErr <- err
+		return err
+	})
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest("GET", "/slow", nil))
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d", w.Code)
+	}
+	select {
+	case err := <-writeErr:
+		if !errors.Is(err, http.ErrHandlerTimeout) {
+			t.Fatalf("expected http.ErrHandlerTimeout, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("handler never returned")
 	}
 }
 

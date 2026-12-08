@@ -7,16 +7,60 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bernardoforcillo/amaro"
 )
 
+// DefaultTimeoutMaxBuffer is how much of a response Timeout holds in memory
+// before it starts streaming the response to the client instead.
+const DefaultTimeoutMaxBuffer = 64 << 10 // 64 KiB
+
+// maxPooledBuffer keeps unusually large buffers out of the pool.
+const maxPooledBuffer = 256 << 10
+
 var bufferPool = sync.Pool{
-	New: func() interface{} {
+	New: func() any {
 		return new(bytes.Buffer)
 	},
+}
+
+func putBuffer(b *bytes.Buffer) {
+	if b.Cap() <= maxPooledBuffer {
+		bufferPool.Put(b)
+	}
+}
+
+// TimeoutOption configures the Timeout middleware.
+type TimeoutOption func(*timeoutConfig)
+
+type timeoutConfig struct {
+	maxBuffer int
+}
+
+// WithTimeoutMaxBuffer sets how many bytes of a response Timeout buffers
+// before streaming it straight to the client. Once a response streams, the
+// timeout stops applying to it. The default is DefaultTimeoutMaxBuffer.
+func WithTimeoutMaxBuffer(n int) TimeoutOption {
+	return func(c *timeoutConfig) {
+		if n > 0 {
+			c.maxBuffer = n
+		}
+	}
+}
+
+// timeoutPanic carries a handler panic, with the stack of the goroutine it
+// happened on, back to the request goroutine.
+type timeoutPanic struct {
+	value any
+	stack []byte
+}
+
+func (p timeoutPanic) String() string {
+	return fmt.Sprintf("%v\n\nhandler goroutine stack:\n%s", p.value, p.stack)
 }
 
 // timeoutWriter buffers the handler's response so that a timeout can still
@@ -32,11 +76,12 @@ type timeoutWriter struct {
 	header http.Header
 	code   int
 	buf    *bytes.Buffer
+	max    int         // buffer limit before the response streams
 	stop   func() bool // stops the deadline timer
 
 	mu        sync.Mutex
-	committed bool // handler owns the connection (flushed or hijacked)
-	timedOut  bool // the middleware already answered with a 503
+	committed bool        // handler owns the connection (flushed, hijacked or over max)
+	timedOut  atomic.Bool // the middleware already answered with a 503
 }
 
 func (tw *timeoutWriter) Header() http.Header {
@@ -60,8 +105,19 @@ func (tw *timeoutWriter) Write(b []byte) (int, error) {
 	if tw.committed {
 		return tw.w.Write(b)
 	}
+	if tw.timedOut.Load() {
+		// The client already got a 503; tell the handler to stop.
+		return 0, http.ErrHandlerTimeout
+	}
 	if tw.code == 0 {
 		tw.code = http.StatusOK
+	}
+	if tw.buf.Len()+len(b) > tw.max {
+		// Too large to hold in memory: stream it instead.
+		if !tw.commit(true) {
+			return 0, http.ErrHandlerTimeout
+		}
+		return tw.w.Write(b)
 	}
 	return tw.buf.Write(b)
 }
@@ -71,7 +127,7 @@ func (tw *timeoutWriter) Write(b []byte) (int, error) {
 func (tw *timeoutWriter) commit(sendBuffered bool) bool {
 	tw.mu.Lock()
 	defer tw.mu.Unlock()
-	if tw.timedOut {
+	if tw.timedOut.Load() {
 		return false
 	}
 	if tw.committed {
@@ -130,10 +186,18 @@ func copyHeader(dst, src http.Header) {
 // error handler renders it. Responses are buffered
 // until the handler returns, so a timeout can always replace them cleanly.
 //
-// A handler that calls Flush (streaming, SSE) or Hijack (websockets) takes
+// A handler that calls Flush (streaming, SSE) or Hijack (websockets), or
+// whose response outgrows the buffer limit (see WithTimeoutMaxBuffer), takes
 // ownership of the connection: the timeout stops applying from that point
 // and the middleware waits for the handler to finish.
-func Timeout(timeout time.Duration) amaro.Middleware {
+//
+// A panic in the handler is re-raised on the request goroutine, with the
+// handler's stack attached, so the app's Recovery middleware handles it.
+func Timeout(timeout time.Duration, opts ...TimeoutOption) amaro.Middleware {
+	cfg := timeoutConfig{maxBuffer: DefaultTimeoutMaxBuffer}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 	return func(next amaro.Handler) amaro.Handler {
 		return func(c *amaro.Context) error {
 			ctx, cancel := context.WithCancelCause(c.Request.Context())
@@ -151,6 +215,7 @@ func Timeout(timeout time.Duration) amaro.Middleware {
 				w:      c.Writer,
 				header: make(http.Header),
 				buf:    buf,
+				max:    cfg.maxBuffer,
 				stop:   timer.Stop,
 			}
 
@@ -161,10 +226,11 @@ func Timeout(timeout time.Duration) amaro.Middleware {
 			cClone.Writer = tw
 
 			done := make(chan error, 1)
+			panicked := make(chan timeoutPanic, 1)
 			go func() {
 				defer func() {
 					if r := recover(); r != nil {
-						done <- fmt.Errorf("panic in timeout handler: %v", r)
+						panicked <- timeoutPanic{value: r, stack: debug.Stack()}
 					}
 				}()
 				done <- next(cClone)
@@ -173,13 +239,13 @@ func Timeout(timeout time.Duration) amaro.Middleware {
 			finish := func(err error) error {
 				if tw.committed {
 					// Already sent to the client; nothing to copy.
-					bufferPool.Put(buf)
+					putBuffer(buf)
 					return err
 				}
 				if err != nil {
 					// Discard the partial response so the error handler can
 					// write its own.
-					bufferPool.Put(buf)
+					putBuffer(buf)
 					return err
 				}
 				copyHeader(c.Writer.Header(), tw.header)
@@ -189,22 +255,34 @@ func Timeout(timeout time.Duration) amaro.Middleware {
 				}
 				c.Writer.WriteHeader(code)
 				_, werr := c.Writer.Write(buf.Bytes())
-				bufferPool.Put(buf)
+				putBuffer(buf)
 				return werr
+			}
+
+			// wait blocks until the handler finishes, re-raising its panic.
+			wait := func() error {
+				select {
+				case err := <-done:
+					return err
+				case p := <-panicked:
+					panic(p)
+				}
 			}
 
 			select {
 			case err := <-done:
 				return finish(err)
+			case p := <-panicked:
+				panic(p)
 			case <-timer.C:
 				tw.mu.Lock()
 				if tw.committed {
 					// The handler took over the connection just as the timer
 					// fired; it owns the response now.
 					tw.mu.Unlock()
-					return finish(<-done)
+					return finish(wait())
 				}
-				tw.timedOut = true
+				tw.timedOut.Store(true)
 				tw.mu.Unlock()
 
 				cancel(context.DeadlineExceeded)
