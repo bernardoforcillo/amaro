@@ -106,15 +106,29 @@ func TestAddonsIntegration(t *testing.T) {
 	})
 
 	t.Run("Cache Page", func(t *testing.T) {
-		// A. First Hit
+		// The jar client sends its session cookie, so its responses may be
+		// per-user: CachePage passes them through instead of sharing them.
 		resp, err := client.Get(server.URL + "/time")
+		if err != nil {
+			t.Fatal(err)
+		}
+		readBody(resp)
+		if resp.Header.Get("X-Cache") == "HIT" {
+			t.Error("request with a session cookie was served from the cache")
+		}
+
+		// An anonymous client (no cookies) gets the shared cached page.
+		anon := &http.Client{}
+
+		// A. First Hit
+		resp, err = anon.Get(server.URL + "/time")
 		if err != nil {
 			t.Fatal(err)
 		}
 		firstTime := readBody(resp)
 
 		// B. Second Hit (Should be cached)
-		resp, err = client.Get(server.URL + "/time")
+		resp, err = anon.Get(server.URL + "/time")
 		if err != nil {
 			t.Fatal(err)
 		}

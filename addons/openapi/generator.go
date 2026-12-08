@@ -6,11 +6,18 @@ import (
 	"time"
 )
 
-// Generator holds the OpenAPI specification and provides methods to add routes and schemas.
+// Generator builds an OpenAPI document as routes and types are added to it.
+// It is not safe for concurrent use; build the document during start-up.
 type Generator struct {
+	// Spec is the document being built. It encodes directly to OpenAPI
+	// JSON, so a handler can serve it with c.JSON; it may also be edited
+	// by hand, for example to add Servers or SecuritySchemes.
 	Spec *OpenAPI
 }
 
+// NewGenerator returns a Generator whose document declares OpenAPI version
+// "3.0.0", uses info as its info object, and starts with no paths and an
+// empty components/schemas map.
 func NewGenerator(info Info) *Generator {
 	return &Generator{
 		Spec: &OpenAPI{
@@ -24,6 +31,12 @@ func NewGenerator(info Info) *Generator {
 	}
 }
 
+// AddRoute records op as the operation for method (case-insensitive) on
+// path, creating the path item if needed and replacing any operation already
+// recorded for that method and path. Supported methods are GET, POST, PUT,
+// DELETE, PATCH, OPTIONS and HEAD; any other method, TRACE included, is
+// silently ignored. path is stored verbatim, so write path parameters in
+// OpenAPI form ("/users/{id}").
 func (g *Generator) AddRoute(method, path string, op Operation) {
 	if g.Spec.Paths[path] == nil {
 		g.Spec.Paths[path] = &PathItem{}
@@ -48,13 +61,33 @@ func (g *Generator) AddRoute(method, path string, op Operation) {
 	}
 }
 
-// GenerateSchema creates a schema for v and registers it in Components if it's a struct
+// GenerateSchema returns the schema for the dynamic type of v, found by
+// reflection; pointers are dereferenced. Strings, integers, floats and bools
+// map to "string", "integer", "number" and "boolean"; []byte to a "binary"
+// string; time.Time to a "date-time" string; other slices and arrays to
+// "array" with an items schema; maps to a plain "object"; and any other kind
+// falls back to "string".
+//
+// A named struct type is registered once under components/schemas by its
+// unqualified type name, and a $ref to it is returned; an anonymous struct is
+// returned inline. A struct's properties are its exported fields, named by
+// the first part of their json tag (fields tagged "-" are skipped) or else by
+// the field name; tag options such as omitempty are ignored and no field is
+// marked required. Two types with the same name in different packages share
+// one schema entry, the first one registered.
+//
+// A nil v (for example the zero value of an interface type such as any) has
+// no type to reflect, so GenerateSchema(nil) returns an empty schema, which
+// accepts any value.
 func (g *Generator) GenerateSchema(v interface{}) *Schema {
 	t := reflect.TypeOf(v)
 	return g.generateSchemaType(t)
 }
 
 func (g *Generator) generateSchemaType(t reflect.Type) *Schema {
+	if t == nil {
+		return &Schema{}
+	}
 	if t.Kind() == reflect.Ptr {
 		t = t.Elem() // Dereference pointer
 	}

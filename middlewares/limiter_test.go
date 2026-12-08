@@ -1,6 +1,7 @@
 package middlewares_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -24,7 +25,14 @@ func TestRateLimiter(t *testing.T) {
 		req.RemoteAddr = "127.0.0.1:1234" // Mock IP
 		w := httptest.NewRecorder()
 		ctx := amaro.NewContext(w, req)
-		_ = handler(ctx)
+		if err := handler(ctx); err != nil {
+			// The limiter returns its 429 for the app's error handler.
+			var he *amaro.HTTPError
+			if errors.As(err, &he) {
+				return he.Code
+			}
+			t.Fatalf("unexpected error %v", err)
+		}
 		return w.Code
 	}
 

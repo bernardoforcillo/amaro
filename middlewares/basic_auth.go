@@ -8,22 +8,34 @@ import (
 	"github.com/bernardoforcillo/amaro"
 )
 
-// BasicAuthConfig holds the configuration for Basic Auth middleware.
+// BasicAuthConfig configures BasicAuthWithConfig.
 type BasicAuthConfig struct {
-	// Validator is the function to validate username and password.
+	// Validator checks a decoded username and password and reports whether
+	// they are valid. It is required: BasicAuthWithConfig panics if it is
+	// nil. Returning false yields a 401; returning a non-nil error aborts the
+	// request with that error, which the app's error handler renders.
+	//
+	// Compare secrets in constant time (crypto/subtle.ConstantTimeCompare)
+	// so that response timing does not reveal how much of a password matched.
 	Validator func(username, password string, c *amaro.Context) (bool, error)
 
-	// Realm is the authentication realm. Default is "Restricted".
+	// Realm is sent in the WWW-Authenticate challenge. The default is
+	// "Restricted". It is inserted into the header verbatim, so it must not
+	// contain double quotes.
 	Realm string
 
-	// Skipper defines a function to skip middleware.
+	// Skipper, if it returns true, lets the request through unauthenticated.
+	// The default never skips.
 	Skipper func(c *amaro.Context) bool
 }
 
-// BasicAuthValidator defines the function signature for validating credentials.
+// BasicAuthValidator is the signature of a BasicAuth credential check. It
+// reports whether username and password are valid; a non-nil error aborts
+// the request with that error.
 type BasicAuthValidator func(username, password string, c *amaro.Context) (bool, error)
 
-// DefaultBasicAuthConfig returns a default configuration.
+// DefaultBasicAuthConfig returns the defaults BasicAuth starts from: realm
+// "Restricted", a Skipper that never skips and no Validator.
 func DefaultBasicAuthConfig() BasicAuthConfig {
 	return BasicAuthConfig{
 		Realm:   "Restricted",
@@ -31,14 +43,31 @@ func DefaultBasicAuthConfig() BasicAuthConfig {
 	}
 }
 
-// BasicAuth returns a Basic Auth middleware.
+// BasicAuth returns a middleware that requires HTTP Basic authentication
+// (RFC 7617), checking credentials with validator and the defaults from
+// DefaultBasicAuthConfig. See BasicAuthWithConfig for the full behaviour.
+//
+// Basic credentials are only base64-encoded, not encrypted: serve the
+// protected routes over HTTPS only.
 func BasicAuth(validator BasicAuthValidator) amaro.Middleware {
 	config := DefaultBasicAuthConfig()
 	config.Validator = validator
 	return BasicAuthWithConfig(config)
 }
 
-// BasicAuthWithConfig returns a Basic Auth middleware with custom configuration.
+// BasicAuthWithConfig returns a middleware that requires HTTP Basic
+// authentication as configured by config. It panics if config.Validator is
+// nil; an empty Realm or nil Skipper takes the default.
+//
+// The middleware returns an *amaro.HTTPError with status 401 when the
+// Authorization header is missing, is not a "Basic" credential, is not valid
+// base64, has no colon separating user and password, or is rejected by the
+// Validator. A missing header and rejected credentials also set a
+// WWW-Authenticate: Basic realm="..." challenge so browsers prompt for a
+// login; malformed headers do not. Valid credentials call the next handler.
+//
+// Place it after CORS so that preflight requests, which carry no
+// credentials, are answered, and before any RBAC or ACL middleware.
 func BasicAuthWithConfig(config BasicAuthConfig) amaro.Middleware {
 	if config.Validator == nil {
 		panic("BasicAuth: validator function is required")

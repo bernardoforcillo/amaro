@@ -11,28 +11,46 @@ import (
 	"time"
 )
 
-// StaticConfig defines configuration for serving static files.
+// StaticConfig configures StaticHandler.
 type StaticConfig struct {
-	// Root is the filesystem to serve from.
+	// Root is the file system to serve from, such as os.DirFS("public") or
+	// an embed.FS. It is required.
 	Root fs.FS
 
-	// Prefix is the URL path prefix.
+	// Prefix is the URL path prefix to strip from the request path before
+	// looking the file up, such as "/static". A leading slash is added and
+	// trailing slashes are removed. Paths that do not start with Prefix are
+	// looked up unchanged.
 	Prefix string
 
-	// Index is the index file name (default: "index.html").
+	// Index is the file served for a directory (default: "index.html").
 	Index string
 
-	// Browse enables directory listing (default: false).
+	// Browse is reserved for directory listings, which are not implemented
+	// yet: when true, a directory without an index file returns 403
+	// Forbidden instead of 404 (default: false).
 	Browse bool
 
-	// SPA mode: if file not found, serve Index (default: false).
+	// SPA enables single-page-app mode: a path that does not exist serves
+	// the root Index file instead of 404, so client-side routes load the
+	// app (default: false).
 	SPA bool
 
-	// ModifyResponse allows setting custom headers.
+	// ModifyResponse, if set, is called before every file lookup, for
+	// example to set Cache-Control or other response headers.
 	ModifyResponse func(c *Context)
 }
 
-// StaticHandler creates a handler that serves static files.
+// StaticHandler returns a Handler that serves files from config.Root,
+// mapping the request path (minus config.Prefix) to a file. Register it on
+// a wildcard route, such as "/static/*filepath", for GET and HEAD.
+//
+// Paths are cleaned before the lookup, and fs.FS rejects ".." elements, so
+// requests cannot escape Root. Files are sent with http.ServeContent, which
+// sets Content-Type from the extension and handles Range and conditional
+// requests; the files Root returns must implement io.Seeker (os.DirFS,
+// embed.FS and fstest.MapFS files do). A missing file returns a 404
+// *HTTPError unless config.SPA is set.
 func StaticHandler(config StaticConfig) Handler {
 	if config.Index == "" {
 		config.Index = "index.html"
@@ -59,12 +77,12 @@ func StaticHandler(config StaticConfig) Handler {
 			}
 		}
 
-		// Clean path
-		filepath = path.Clean(filepath)
-		if filepath == "." || filepath == "/" {
-			filepath = ""
+		// Clean the path into an fs.FS name: no leading slash, and "." for
+		// the root directory (fs.FS rejects the empty name).
+		filepath = strings.TrimPrefix(path.Clean("/"+filepath), "/")
+		if filepath == "" {
+			filepath = "."
 		}
-		filepath = strings.TrimPrefix(filepath, "/")
 
 		// Try to open file
 		f, err := config.Root.Open(filepath)
