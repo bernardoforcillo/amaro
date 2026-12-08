@@ -14,9 +14,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 // Handler is a function that handles an HTTP request.
@@ -190,13 +187,20 @@ func (a *App) Any(path string, handler Handler, middlewares ...Middleware) error
 	return nil
 }
 
-// Mount registers an http.Handler (e.g., grpc-gateway mux) at the specified path prefix.
-// It registers the handler for all standard HTTP methods for the exact path and all subpaths.
-func (a *App) Mount(path string, handler http.Handler) error {
+// Mount serves an http.Handler at path and everything below it, for all
+// standard methods. middlewares run before the handler, after the App's own.
+//
+// The handler sees the full request path. It fits handlers that route on
+// the full path themselves, such as ConnectRPC:
+//
+//	app.Mount(greetv1connect.NewGreetServiceHandler(svc))
+//
+// or a mux behind http.StripPrefix, such as grpc-gateway.
+func (a *App) Mount(path string, handler http.Handler, middlewares ...Middleware) error {
 	h := WrapHTTPHandler(handler)
 
 	// Exact match
-	if err := a.Any(path, h); err != nil {
+	if err := a.Any(path, h, middlewares...); err != nil {
 		return err
 	}
 
@@ -207,7 +211,36 @@ func (a *App) Mount(path string, handler http.Handler) error {
 	}
 	wildcardPath += "*filepath"
 
-	return a.Any(wildcardPath, h)
+	return a.Any(wildcardPath, h, middlewares...)
+}
+
+// Server returns an *http.Server for the App, configured with its
+// ServerConfig: timeouts, header limit and, with WithH2C, cleartext HTTP/2.
+// Run and RunTLS use it; call it directly to serve on your own listener:
+//
+//	srv := app.Server("")
+//	srv.Serve(listener)
+func (a *App) Server(address string) *http.Server {
+	a.setup()
+	srv := &http.Server{
+		Addr:              address,
+		Handler:           a,
+		ReadHeaderTimeout: a.serverConfig.ReadHeaderTimeout,
+		ReadTimeout:       a.serverConfig.ReadTimeout,
+		WriteTimeout:      a.serverConfig.WriteTimeout,
+		IdleTimeout:       a.serverConfig.IdleTimeout,
+		MaxHeaderBytes:    a.serverConfig.MaxHeaderBytes,
+	}
+	if a.serverConfig.EnableH2C {
+		// HTTP/1.1, HTTP/2 over TLS, and HTTP/2 over plain TCP with prior
+		// knowledge (what gRPC clients use without TLS).
+		var p http.Protocols
+		p.SetHTTP1(true)
+		p.SetHTTP2(true)
+		p.SetUnencryptedHTTP2(true)
+		srv.Protocols = &p
+	}
+	return srv
 }
 
 // Add registers a new route with the specified method, path, handler, and middlewares.
@@ -281,27 +314,7 @@ func (a *App) startServer(address, certFile, keyFile string) error {
 		address = ":" + address // a bare port, e.g. "8080"
 	}
 
-	// We do NOT modify a.middlewares here anymore.
-	// setup() will ignore any middlewares added after first compile if not careful,
-	// but standard app lifecycle is: New -> Use... -> Run.
-	// We just rely on Dispatch compiled in setup().
-
-	// Determine the handler (wrap in H2C if enabled)
-	var handler http.Handler = a
-	if a.serverConfig.EnableH2C {
-		h2s := &http2.Server{}
-		handler = h2c.NewHandler(a, h2s)
-	}
-
-	srv := &http.Server{
-		Addr:              address,
-		Handler:           handler,
-		ReadHeaderTimeout: a.serverConfig.ReadHeaderTimeout,
-		ReadTimeout:       a.serverConfig.ReadTimeout,
-		WriteTimeout:      a.serverConfig.WriteTimeout,
-		IdleTimeout:       a.serverConfig.IdleTimeout,
-		MaxHeaderBytes:    a.serverConfig.MaxHeaderBytes,
-	}
+	srv := a.Server(address)
 
 	// Channel to listen for errors coming from the listener.
 	serverErrors := make(chan error, 1)

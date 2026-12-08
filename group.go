@@ -91,13 +91,14 @@ func (g *Group) Any(path string, handler Handler, middlewares ...Middleware) err
 	return nil
 }
 
-// Mount registers an http.Handler (e.g., grpc-gateway mux) at the specified path prefix within the group.
-// It registers the handler for all standard HTTP methods for the exact path and all subpaths.
-func (g *Group) Mount(path string, handler http.Handler) error {
+// Mount serves an http.Handler at path (under the group's prefix) and
+// everything below it, for all standard methods. The group's middlewares
+// run first, then middlewares. See App.Mount.
+func (g *Group) Mount(path string, handler http.Handler, middlewares ...Middleware) error {
 	h := WrapHTTPHandler(handler)
 
 	// Exact match
-	if err := g.Any(path, h); err != nil {
+	if err := g.Any(path, h, middlewares...); err != nil {
 		return err
 	}
 
@@ -108,7 +109,7 @@ func (g *Group) Mount(path string, handler http.Handler) error {
 	}
 	wildcardPath += "*filepath"
 
-	return g.Any(wildcardPath, h)
+	return g.Any(wildcardPath, h, middlewares...)
 }
 
 // Group creates a sub-group. It inherits the middlewares g has now; later
