@@ -1,6 +1,6 @@
 package openapi
 
-import "github.com/buildwithgo/amaro"
+import "github.com/bernardoforcillo/amaro"
 
 // WrapStream registers a handler as a streaming endpoint (text/event-stream) in the OpenAPI spec.
 // It returns the original handler unchanged.

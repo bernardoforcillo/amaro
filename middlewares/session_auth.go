@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/addons/sessions"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/addons/sessions"
 )
 
 // SessionAuthConfig holds configuration for session-based auth.

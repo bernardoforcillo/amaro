@@ -9,8 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/routers"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/routers"
 )
 
 func TestStaticFS(t *testing.T) {

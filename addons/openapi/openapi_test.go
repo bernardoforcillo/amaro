@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/addons/openapi"
-	"github.com/buildwithgo/amaro/routers"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/addons/openapi"
+	"github.com/bernardoforcillo/amaro/routers"
 )
 
 type CreateUserRequest struct {

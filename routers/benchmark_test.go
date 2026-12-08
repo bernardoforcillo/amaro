@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // Benchmark routing performance

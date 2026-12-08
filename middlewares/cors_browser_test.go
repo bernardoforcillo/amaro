@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/buildwithgo/amaro"
-	"github.com/buildwithgo/amaro/middlewares"
-	"github.com/buildwithgo/amaro/routers"
+	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/middlewares"
+	"github.com/bernardoforcillo/amaro/routers"
 )
 
 // htmlClientContent is the HTML/JS script that calls the backend

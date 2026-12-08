@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/buildwithgo/amaro"
+	"github.com/bernardoforcillo/amaro"
 )
 
 // CachedResponse stores the response data.

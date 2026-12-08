@@ -5,7 +5,7 @@ import (
 	"encoding/base64"
 	"time"
 
-	"github.com/buildwithgo/amaro/addons/cache"
+	"github.com/bernardoforcillo/amaro/addons/cache"
 )
 
 // Session holds the session data.

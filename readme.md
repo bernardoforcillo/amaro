@@ -24,7 +24,7 @@
 ## 📦 Installation
 
 ```bash
-go get github.com/buildwithgo/amaro
+go get github.com/bernardoforcillo/amaro
 ```
 
 ## ⚡ Quick Start
@@ -34,8 +34,8 @@ package main
 
 import (
     "net/http"
-    "github.com/buildwithgo/amaro"
-    "github.com/buildwithgo/amaro/routers"
+    "github.com/bernardoforcillo/amaro"
+    "github.com/bernardoforcillo/amaro/routers"
 )
 
 func main() {
@@ -102,7 +102,7 @@ Amaro comes with a suite of production-grade middlewares.
 ### Authentication & Authorization
 
 ```go
-import "github.com/buildwithgo/amaro/middlewares"
+import "github.com/bernardoforcillo/amaro/middlewares"
 
 // Basic Auth
 app.Use(middlewares.BasicAuth(func(user, pass string, c *amaro.Context) (bool, error) {
@@ -163,7 +163,7 @@ app.GET("/search", func(c *amaro.Context) error {
 Amaro includes a built-in OpenAPI v3 generator to automatically document your API.
 
 ```go
-import "github.com/buildwithgo/amaro/addons/openapi"
+import "github.com/bernardoforcillo/amaro/addons/openapi"
 
 // Create generator
 gen := openapi.NewGenerator(openapi.Info{
