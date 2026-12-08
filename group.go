@@ -1,8 +1,10 @@
 package amaro
 
 import (
+	"fmt"
 	"io/fs"
 	"net/http"
+	"path"
 	"strings"
 )
 
@@ -43,17 +45,18 @@ func (g *Group) Use(middleware Middleware) {
 // middlewares run first, then the route's own, all after the App's
 // middlewares. It returns the Router's error.
 func (g *Group) Add(method, path string, handler Handler, middlewares ...Middleware) error {
-	var fullPath strings.Builder
-	fullPath.Grow(len(g.prefix) + len(path)) // Pre-allocate capacity
-	fullPath.WriteString(g.prefix)
-	fullPath.WriteString(path)
+	return g.addFull(method, g.calculatePath(path), handler, middlewares...)
+}
 
+// addFull registers handler at fullPath, which already includes the group's
+// prefix, with the group's middlewares before middlewares.
+func (g *Group) addFull(method, fullPath string, handler Handler, middlewares ...Middleware) error {
 	if len(g.middlewares) > 0 {
 		combined := make([]Middleware, 0, len(g.middlewares)+len(middlewares))
 		combined = append(combined, g.middlewares...)
 		middlewares = append(combined, middlewares...)
 	}
-	return g.router.Add(method, fullPath.String(), handler, middlewares...)
+	return g.router.Add(method, fullPath, handler, middlewares...)
 }
 
 // GET registers handler for GET requests to the group's prefix plus path.
@@ -157,10 +160,30 @@ func (g *Group) Find(method, path string) (*Route, error) {
 }
 
 // StaticFS serves the files in fs under the group's prefix plus pathPrefix,
-// as App.StaticFS does. The routes are registered on the Router directly,
-// so the group's middlewares do not run for them.
+// as App.StaticFS does: it registers a StaticHandler for GET and HEAD on
+// that path and on the path followed by "/*filepath". The routes are
+// registered through the group, so the group's middlewares (such as
+// authentication) run for them. StaticFS cannot return an error, so it
+// panics if the Router rejects a route, for example because a wildcard with
+// a different name is already registered there.
 func (g *Group) StaticFS(pathPrefix string, fs fs.FS) {
-	g.router.StaticFS(g.calculatePath(pathPrefix), fs)
+	prefix := path.Clean("/" + g.calculatePath(pathPrefix))
+	if prefix == "/" {
+		prefix = ""
+	}
+	handler := StaticHandler(StaticConfig{Root: fs, Prefix: prefix})
+
+	root := prefix
+	if root == "" {
+		root = "/"
+	}
+	for _, p := range [...]string{root, prefix + "/*filepath"} {
+		for _, method := range [...]string{http.MethodGet, http.MethodHead} {
+			if err := g.addFull(method, p, handler); err != nil {
+				panic(fmt.Sprintf("amaro: Group.StaticFS(%q): registering %s %s: %v", pathPrefix, method, p, err))
+			}
+		}
+	}
 }
 
 func (g *Group) calculatePath(path string) string {

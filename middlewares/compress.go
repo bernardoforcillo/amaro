@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -88,6 +89,55 @@ func (w *gzipResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return hj.Hijack()
 }
 
+// acceptsGzip reports whether an Accept-Encoding header value accepts gzip
+// (RFC 9110, section 12.5.3). It does not allocate.
+func acceptsGzip(header string) bool {
+	gzipQ, starQ := -1, -1 // -1: not listed; 0: refused; 1: accepted
+	for header != "" {
+		var item string
+		item, header, _ = strings.Cut(header, ",")
+		coding, params, _ := strings.Cut(item, ";")
+		coding = strings.TrimSpace(coding)
+		var q int
+		switch {
+		case strings.EqualFold(coding, "gzip"), strings.EqualFold(coding, "x-gzip"):
+			q = qAccepts(params)
+			if gzipQ < q {
+				gzipQ = q
+			}
+		case coding == "*":
+			q = qAccepts(params)
+			if starQ < q {
+				starQ = q
+			}
+		}
+	}
+	if gzipQ >= 0 {
+		return gzipQ > 0
+	}
+	return starQ > 0
+}
+
+// qAccepts returns 1 if the parameters of an Accept-Encoding item give a
+// quality above zero (or none, which means 1), and 0 if q is zero or
+// malformed.
+func qAccepts(params string) int {
+	for params != "" {
+		var p string
+		p, params, _ = strings.Cut(params, ";")
+		name, value, ok := strings.Cut(p, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "q") {
+			continue
+		}
+		q, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+		if err != nil || q <= 0 || q > 1 {
+			return 0
+		}
+		return 1
+	}
+	return 1
+}
+
 func (w *gzipResponseWriter) close() {
 	if w.gz != nil {
 		w.gz.Close()
@@ -103,9 +153,12 @@ func (w *gzipResponseWriter) close() {
 // 304) and hijacked connections. Streaming (Flush) works compressed.
 //
 // A response is compressed when the request's Accept-Encoding header
-// contains "gzip" (quality values are not parsed). The decision is made when
-// the handler first calls WriteHeader or Write, so it sees the headers the
-// handler set: a response with a Content-Encoding header, or with a
+// accepts gzip: it lists "gzip" (or "x-gzip") with a quality value above
+// zero, or does not list gzip but lists "*" with a quality above zero. An
+// explicit "gzip;q=0" refuses gzip even if "*" is accepted, and a malformed
+// quality value counts as zero. The decision is made when the handler first
+// calls WriteHeader or Write, so it sees the headers the handler set: a
+// response with a Content-Encoding header, or with a
 // Content-Type starting with "application/grpc" or "application/connect+",
 // is sent unchanged. A compressed response gets Content-Encoding: gzip and
 // Vary: Accept-Encoding, and loses its Content-Length.
@@ -122,7 +175,7 @@ func (w *gzipResponseWriter) close() {
 func Compress() amaro.Middleware {
 	return func(next amaro.Handler) amaro.Handler {
 		return func(c *amaro.Context) error {
-			if !strings.Contains(c.Request.Header.Get("Accept-Encoding"), "gzip") {
+			if !acceptsGzip(c.Request.Header.Get("Accept-Encoding")) {
 				return next(c)
 			}
 

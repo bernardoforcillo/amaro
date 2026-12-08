@@ -48,11 +48,11 @@ func (n *node) clone() *node {
 // and {param} parameters and a trailing *wildcard (see WithConfig).
 //
 // When several routes could match a segment, a static segment wins over a
-// parameter, and a parameter over a wildcard. The choice is made segment by
-// segment without backtracking: with routes "/users/new" and
-// "/users/:id/edit", the path "/users/new/edit" follows the static "new"
-// branch and is not found. Likewise, with "/a/:id" and "/a/*rest", the path
-// "/a/1/2" follows the parameter and is not found. A trailing slash in the request path is ignored,
+// parameter, and a parameter over a wildcard. If the preferred branch does
+// not lead to a route, the matcher backtracks and tries the next one: with
+// routes "/users/new" and "/users/:id/edit", the path "/users/new/edit"
+// matches the second route with id "new"; with "/a/:id" and "/a/*rest", the
+// path "/a/1/2" matches the wildcard. A trailing slash in the request path is ignored,
 // and a wildcard route such as "/files/*filepath" also matches "/files"
 // itself (with an empty parameter) when that path has no route of its own.
 //
@@ -207,7 +207,7 @@ func (r *TrieRouter) Add(method, path string, handler amaro.Handler, middlewares
 
 // Find returns the route matching method and path, or amaro.ErrNotFound.
 // When ctx is not nil, the captured path parameters are appended to it with
-// AddParam (on failure some may already have been appended). A wildcard
+// AddParam; when nothing matches, ctx.Params is left as it was. A wildcard
 // captures the rest of the path without its leading slash. Find takes no
 // lock and does not allocate; it is safe for concurrent use.
 func (r *TrieRouter) Find(method, path string, ctx *amaro.Context) (*amaro.Route, error) {
@@ -224,72 +224,135 @@ func (r *TrieRouter) Find(method, path string, ctx *amaro.Context) (*amaro.Route
 		searchPath = searchPath[:len(searchPath)-1]
 	}
 
-	// Zero-allocation iteration
-	for len(searchPath) > 0 || n != nil {
-		// Capture the current path state before slicing, to use in CatchAll
-		currentPath := searchPath
+	mark := 0
+	if ctx != nil {
+		mark = len(ctx.Params)
+	}
+	// Fast path: follow the preferred branch at every segment. When it
+	// succeeds it is the same route the backtracking search would find
+	// first, since that search tries the branches in the same order.
+	if route := n.matchGreedy(searchPath, ctx); route != nil {
+		return route, nil
+	}
+	if ctx != nil {
+		ctx.Params = ctx.Params[:mark]
+	}
+	if route := n.match(searchPath, ctx); route != nil {
+		return route, nil
+	}
+	return nil, amaro.ErrNotFound
+}
 
-		if len(searchPath) == 0 {
+// matchGreedy matches path below n taking, at each segment, the static
+// child if there is one, else the parameter, else the wildcard, without
+// backtracking. It returns nil when that branch leads nowhere, possibly
+// after appending parameters to ctx; Find then rolls them back and calls
+// match.
+func (n *node) matchGreedy(path string, ctx *amaro.Context) *amaro.Route {
+	for {
+		for len(path) > 0 && path[0] == '/' {
+			path = path[1:]
+		}
+		if path == "" {
 			if n.Handler != nil {
-				return &n.Route, nil
+				return &n.Route
 			}
-			if n.catchAllNode != nil {
+			if n.catchAllNode != nil && n.catchAllNode.Handler != nil {
 				if ctx != nil {
 					ctx.AddParam(n.catchAllName, "")
 				}
-				if n.catchAllNode.Handler != nil {
-					return &n.catchAllNode.Route, nil
-				}
+				return &n.catchAllNode.Route
 			}
-			return nil, amaro.ErrNotFound
+			return nil
 		}
 
-		var part string
-		i := strings.IndexByte(searchPath, '/')
-		if i < 0 {
-			part = searchPath
-			searchPath = ""
-		} else {
-			part = searchPath[:i]
-			searchPath = searchPath[i+1:]
+		part, rest := path, ""
+		if i := strings.IndexByte(path, '/'); i >= 0 {
+			part, rest = path[:i], path[i+1:]
 		}
 
-		if part == "" {
+		if child := n.children[part]; child != nil {
+			n, path = child, rest
 			continue
 		}
-
-		// Priority: Static > Param > Wildcard
-
-		// 1. Static
-		if child, found := n.children[part]; found {
-			n = child
-			continue
-		}
-
-		// 2. Param
 		if n.paramNode != nil {
 			if ctx != nil {
 				ctx.AddParam(n.paramName, part)
 			}
-			n = n.paramNode
+			n, path = n.paramNode, rest
 			continue
 		}
-
-		// 3. CatchAll
-		if n.catchAllNode != nil {
+		if n.catchAllNode != nil && n.catchAllNode.Handler != nil {
 			if ctx != nil {
-				ctx.AddParam(n.catchAllName, currentPath)
+				ctx.AddParam(n.catchAllName, path)
 			}
-			if n.catchAllNode.Handler != nil {
-				return &n.catchAllNode.Route, nil
-			}
-			return nil, amaro.ErrNotFound
+			return &n.catchAllNode.Route
 		}
+		return nil
+	}
+}
 
-		return nil, amaro.ErrNotFound
+// match finds the route for path (the rest of the request path, without a
+// leading slash) below n. At each segment it tries the static child, then
+// the parameter, then the wildcard, backtracking to the next choice when the
+// rest of the path does not match below the previous one. Parameters a
+// failed branch appended to ctx are removed again. The recursion is one
+// plain call per segment: no closures, no allocations.
+func (n *node) match(path string, ctx *amaro.Context) *amaro.Route {
+	// Skip empty segments, as in "/a//b".
+	for len(path) > 0 && path[0] == '/' {
+		path = path[1:]
 	}
 
-	return nil, amaro.ErrNotFound
+	if path == "" {
+		if n.Handler != nil {
+			return &n.Route
+		}
+		// "/files" matches "/files/*filepath" with an empty parameter.
+		if n.catchAllNode != nil && n.catchAllNode.Handler != nil {
+			if ctx != nil {
+				ctx.AddParam(n.catchAllName, "")
+			}
+			return &n.catchAllNode.Route
+		}
+		return nil
+	}
+
+	part, rest := path, ""
+	if i := strings.IndexByte(path, '/'); i >= 0 {
+		part, rest = path[:i], path[i+1:]
+	}
+
+	// 1. Static
+	if child := n.children[part]; child != nil {
+		if route := child.match(rest, ctx); route != nil {
+			return route
+		}
+	}
+
+	// 2. Param
+	if n.paramNode != nil {
+		mark := 0
+		if ctx != nil {
+			mark = len(ctx.Params)
+			ctx.AddParam(n.paramName, part)
+		}
+		if route := n.paramNode.match(rest, ctx); route != nil {
+			return route
+		}
+		if ctx != nil {
+			ctx.Params = ctx.Params[:mark]
+		}
+	}
+
+	// 3. Wildcard: captures the rest of the path, this segment included.
+	if n.catchAllNode != nil && n.catchAllNode.Handler != nil {
+		if ctx != nil {
+			ctx.AddParam(n.catchAllName, path)
+		}
+		return &n.catchAllNode.Route
+	}
+	return nil
 }
 
 // Routes returns a copy of every registered route, sorted by method and
@@ -341,8 +404,11 @@ func walkNode(n *node, routes *[]amaro.Route) {
 
 // StaticFS serves the files in fsys under pathPrefix by registering an
 // amaro.StaticHandler for GET and HEAD on pathPrefix and
-// pathPrefix+"/*filepath". Router middlewares added with Use apply. Errors
-// from Add, such as a conflicting wildcard name, are ignored.
+// pathPrefix+"/*filepath". Router middlewares added with Use apply.
+//
+// StaticFS cannot return an error, so it panics if Add fails, for example
+// when a wildcard with a different name is already registered under
+// pathPrefix: that is a programming error in the route setup.
 func (r *TrieRouter) StaticFS(pathPrefix string, fsys fs.FS) {
 	handler := amaro.StaticHandler(amaro.StaticConfig{
 		Root:   fsys,
@@ -350,12 +416,14 @@ func (r *TrieRouter) StaticFS(pathPrefix string, fsys fs.FS) {
 	})
 
 	path := strings.TrimRight(pathPrefix, "/")
-	r.Add(http.MethodGet, path, handler)
-	r.Add(http.MethodHead, path, handler)
-
 	wildcardPath := path + "/*filepath"
-	r.Add(http.MethodGet, wildcardPath, handler)
-	r.Add(http.MethodHead, wildcardPath, handler)
+	for _, p := range [...]string{path, wildcardPath} {
+		for _, method := range [...]string{http.MethodGet, http.MethodHead} {
+			if err := r.Add(method, p, handler); err != nil {
+				panic(fmt.Sprintf("routers: StaticFS(%q): registering %s %s: %v", pathPrefix, method, p, err))
+			}
+		}
+	}
 }
 
 // GET registers handler for GET requests to path. The router's middlewares

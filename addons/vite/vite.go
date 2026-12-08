@@ -15,9 +15,10 @@
 //		DevServer: os.Getenv("VITE_DEV_SERVER"), // e.g. http://localhost:5173
 //	})
 //
-// Register serves every GET and HEAD path that no other route matches, so
-// register API routes under their own prefix (e.g. /api): a mistyped API
-// path then returns 404 instead of the app's HTML.
+// Register serves every GET and HEAD path that no other route matches.
+// Unknown paths get the app's index.html only for page loads (requests that
+// accept text/html, as browser navigations do); fetch and API clients get a
+// 404, so a mistyped API path is never answered with the app's HTML.
 package vite
 
 import (
@@ -159,7 +160,15 @@ func distHandler(dist fs.FS, assetsPrefix string) amaro.Handler {
 		}
 
 		// Anything else is a client-side route: let the app's router
-		// (TanStack Router, React Router...) handle it.
+		// (TanStack Router, React Router...) handle it. Only page loads
+		// get the app: browsers send Accept: text/html for those, while
+		// fetch and API clients do not, so a mistyped API path (which the
+		// router may route here when nothing else matches) gets a 404
+		// instead of HTML with a 200.
+		// "/" is the app itself, not a fallback, so it is always served.
+		if name != "" && !acceptsHTML(c.Request.Header.Get("Accept")) {
+			return amaro.ErrNotFound
+		}
 		c.SetHeader("Cache-Control", cacheRevalidate)
 		http.ServeFileFS(c.Writer, c.Request, dist, "index.html")
 		return nil
@@ -188,4 +197,32 @@ func devProxy(devServer string) (amaro.Handler, error) {
 		proxy.ServeHTTP(c.Writer, c.Request)
 		return nil
 	}, nil
+}
+
+// acceptsHTML reports whether an Accept header asks for an HTML page, as a
+// browser navigation does ("text/html,application/xhtml+xml,..."). A bare
+// "*/*", which fetch and most HTTP clients send, does not count.
+func acceptsHTML(accept string) bool {
+	for accept != "" {
+		var part string
+		part, accept, _ = strings.Cut(accept, ",")
+		mediaType, params, _ := strings.Cut(part, ";")
+		mediaType = strings.TrimSpace(mediaType)
+		if !strings.EqualFold(mediaType, "text/html") && !strings.EqualFold(mediaType, "application/xhtml+xml") {
+			continue
+		}
+		// Honour an explicit refusal such as "text/html;q=0".
+		for params != "" {
+			var p string
+			p, params, _ = strings.Cut(params, ";")
+			if k, v, ok := strings.Cut(strings.TrimSpace(p), "="); ok && strings.EqualFold(k, "q") {
+				v = strings.TrimSpace(v)
+				if v == "0" || strings.Trim(v, "0.") == "" {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	return false
 }

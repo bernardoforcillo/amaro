@@ -12,10 +12,10 @@ import (
 type KeyAuthConfig struct {
 	// KeyLookup says where to read the key, as "source:name" with source
 	// "header", "query" or "cookie", for example "header:X-API-Key",
-	// "query:api_key" or "cookie:api_key". DefaultKeyAuthConfig sets
-	// "header:X-API-Key". KeyAuthWithConfig does not fill in an empty value:
-	// an empty or malformed KeyLookup makes every request fail with
-	// "invalid key lookup configuration".
+	// "query:api_key" or "cookie:api_key". The default, also used by
+	// KeyAuthWithConfig when it is empty, is "header:X-API-Key". Any other
+	// form (an unknown source, a missing or empty name) makes
+	// KeyAuthWithConfig panic at setup.
 	//
 	// Prefer a header: keys in query strings end up in access logs, browser
 	// history and Referer headers.
@@ -67,8 +67,9 @@ func KeyAuth(validator func(key string, c *amaro.Context) (bool, error)) amaro.M
 }
 
 // KeyAuthWithConfig returns an API-key middleware configured by config. It
-// panics if config.Validator is nil; a nil Skipper or ErrorHandler takes the
-// default. KeyLookup is parsed once, here.
+// panics if config.Validator is nil or config.KeyLookup is malformed; an
+// empty KeyLookup and a nil Skipper or ErrorHandler take the default.
+// KeyLookup is parsed once, here.
 //
 // For each request it extracts the key as KeyLookup describes and calls the
 // Validator. If the key is missing or malformed, the Validator returns false,
@@ -89,44 +90,51 @@ func KeyAuthWithConfig(config KeyAuthConfig) amaro.Middleware {
 		config.ErrorHandler = DefaultKeyAuthConfig().ErrorHandler
 	}
 
-	parts := strings.Split(config.KeyLookup, ":")
-	extractor := func(c *amaro.Context) (string, error) {
-		return "", errors.New("invalid key lookup configuration")
+	if config.KeyLookup == "" {
+		config.KeyLookup = DefaultKeyAuthConfig().KeyLookup
 	}
 
-	if len(parts) == 2 {
-		switch parts[0] {
-		case "header":
-			extractor = func(c *amaro.Context) (string, error) {
-				key := c.GetHeader(parts[1])
-				if key == "" {
-					return "", errors.New("missing key in header")
-				}
-				if config.AuthScheme != "" {
-					if !strings.HasPrefix(key, config.AuthScheme+" ") {
-						return "", errors.New("invalid key scheme")
-					}
-					return key[len(config.AuthScheme)+1:], nil
-				}
-				return key, nil
+	invalidLookup := `middlewares.KeyAuthWithConfig: invalid KeyLookup "` + config.KeyLookup +
+		`"; want "header:<name>", "query:<name>" or "cookie:<name>"`
+	parts := strings.Split(config.KeyLookup, ":")
+	if len(parts) != 2 || parts[1] == "" {
+		panic(invalidLookup)
+	}
+
+	var extractor func(c *amaro.Context) (string, error)
+	switch parts[0] {
+	case "header":
+		extractor = func(c *amaro.Context) (string, error) {
+			key := c.GetHeader(parts[1])
+			if key == "" {
+				return "", errors.New("missing key in header")
 			}
-		case "query":
-			extractor = func(c *amaro.Context) (string, error) {
-				key := c.QueryParam(parts[1])
-				if key == "" {
-					return "", errors.New("missing key in query")
+			if config.AuthScheme != "" {
+				if !strings.HasPrefix(key, config.AuthScheme+" ") {
+					return "", errors.New("invalid key scheme")
 				}
-				return key, nil
+				return key[len(config.AuthScheme)+1:], nil
 			}
-		case "cookie":
-			extractor = func(c *amaro.Context) (string, error) {
-				cookie, err := c.GetCookie(parts[1])
-				if err != nil {
-					return "", errors.New("missing key in cookie")
-				}
-				return cookie.Value, nil
-			}
+			return key, nil
 		}
+	case "query":
+		extractor = func(c *amaro.Context) (string, error) {
+			key := c.QueryParam(parts[1])
+			if key == "" {
+				return "", errors.New("missing key in query")
+			}
+			return key, nil
+		}
+	case "cookie":
+		extractor = func(c *amaro.Context) (string, error) {
+			cookie, err := c.GetCookie(parts[1])
+			if err != nil {
+				return "", errors.New("missing key in cookie")
+			}
+			return cookie.Value, nil
+		}
+	default:
+		panic(invalidLookup)
 	}
 
 	return func(next amaro.Handler) amaro.Handler {

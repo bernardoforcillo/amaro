@@ -22,8 +22,9 @@
 //     the origins you allow. Combining AllowCredentials with AllowOrigins "*"
 //     panics at startup.
 //   - RateLimiter is a per-client token bucket that answers 429. It keys
-//     clients by Request.RemoteAddr, so behind a reverse proxy every client
-//     shares the proxy's address.
+//     clients by the IP address in Request.RemoteAddr, so behind a reverse
+//     proxy every client shares the proxy's address unless you pass
+//     WithRateLimitKey.
 //
 // # Authentication and authorisation
 //
@@ -38,8 +39,8 @@
 //
 // Authentication failures are returned as *amaro.HTTPError values with
 // status 401 (403 for a role that is not allowed) and rendered by the app's
-// error handler, except for JWT, whose default error handler writes a JSON
-// 401 response itself.
+// error handler. JWT's default answer is a generic "invalid or missing
+// token" that does not reveal why the token was refused.
 //
 // # Operations
 //

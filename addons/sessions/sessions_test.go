@@ -142,7 +142,11 @@ func readBody(resp *http.Response) string {
 func TestSessionCookieFlags(t *testing.T) {
 	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
 	app.Use(sessions.Start(sessions.NewManager[UserData](cache.NewMemoryCache(), "sid", time.Minute)))
-	app.GET("/", func(c *amaro.Context) error { return c.String(http.StatusOK, "ok") })
+	app.GET("/", func(c *amaro.Context) error {
+		// Only sessions that hold data get a cookie.
+		sessions.Get[UserData](c).Data.Views++
+		return c.String(http.StatusOK, "ok")
+	})
 
 	for _, https := range []bool{false, true} {
 		req := httptest.NewRequest("GET", "/", nil)

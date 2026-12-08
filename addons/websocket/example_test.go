@@ -29,7 +29,7 @@ func ExampleNew() {
 	defer srv.Close()
 
 	url := strings.Replace(srv.URL, "http", "ws", 1) + "/ws"
-	ws, err := xws.Dial(url, "", "http://localhost/") // the last argument is the Origin
+	ws, err := xws.Dial(url, "", srv.URL) // the last argument is the Origin: same origin is allowed
 	if err != nil {
 		fmt.Println(err)
 		return

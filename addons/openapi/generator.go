@@ -76,13 +76,18 @@ func (g *Generator) AddRoute(method, path string, op Operation) {
 // marked required. Two types with the same name in different packages share
 // one schema entry, the first one registered.
 //
-// v must not be a nil interface: GenerateSchema(nil) panics.
+// A nil v (for example the zero value of an interface type such as any) has
+// no type to reflect, so GenerateSchema(nil) returns an empty schema, which
+// accepts any value.
 func (g *Generator) GenerateSchema(v interface{}) *Schema {
 	t := reflect.TypeOf(v)
 	return g.generateSchemaType(t)
 }
 
 func (g *Generator) generateSchemaType(t reflect.Type) *Schema {
+	if t == nil {
+		return &Schema{}
+	}
 	if t.Kind() == reflect.Ptr {
 		t = t.Elem() // Dereference pointer
 	}

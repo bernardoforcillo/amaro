@@ -124,7 +124,7 @@ func ExampleJWT() {
 	fmt.Println("valid token:", w.Code, w.Body.String())
 
 	// Output:
-	// no token: 401 {"error":"unauthorized","message":"missing authorization header"}
+	// no token: 401 invalid or missing token
 	// valid token: 200 hello alice
 }
 

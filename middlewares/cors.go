@@ -81,13 +81,16 @@ func DefaultCORSConfig() CORSConfig {
 // On every request it adds Vary: Origin. If the request's Origin is allowed,
 // it sets Access-Control-Allow-Origin (the origin itself, or "*" when "*" is
 // listed), Access-Control-Allow-Credentials when AllowCredentials is set,
-// and Access-Control-Expose-Headers. Every OPTIONS request is treated as a
-// preflight and answered directly with 204 No Content, carrying
+// and Access-Control-Expose-Headers. A preflight request, an OPTIONS request
+// with both an Origin and an Access-Control-Request-Method header, is
+// answered directly with 204 No Content, carrying
 // Access-Control-Allow-Methods, -Allow-Headers and -Max-Age when the origin
-// is allowed; OPTIONS handlers behind CORS never run. Other requests always
-// continue to the next handler: CORS does not reject them, it only withholds
-// the headers, and the browser then refuses to expose the response to the
-// calling page. Server-side protection against cross-site writes is the job
+// is allowed, whether or not an OPTIONS route exists; the handler does not
+// run. Every other request, including an OPTIONS request that is not a
+// preflight, continues to the next handler (so OPTIONS routes still run):
+// CORS does not reject it, it only withholds the headers from origins that
+// are not allowed, and the browser then refuses to expose the response to
+// the calling page. Server-side protection against cross-site writes is the job
 // of CSRF.
 //
 // Register it with App.Use, before authentication middlewares, so that
@@ -141,8 +144,11 @@ func CORS(config ...CORSConfig) amaro.Middleware {
 			origin := req.Header.Get("Origin")
 			allowOrigin := ""
 
-			// Preflight request?
-			preflight := req.Method == http.MethodOptions
+			// A preflight is an OPTIONS request from a browser announcing
+			// the method it wants to use; any other OPTIONS request is an
+			// ordinary request for the route's OPTIONS handler.
+			preflight := req.Method == http.MethodOptions && origin != "" &&
+				req.Header.Get("Access-Control-Request-Method") != ""
 
 			c.Writer.Header().Add("Vary", "Origin")
 
