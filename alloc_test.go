@@ -83,6 +83,9 @@ func BenchmarkHotPaths(b *testing.B) {
 // TestHotPathsDoNotAllocate keeps the request hot paths allocation-free.
 // JSON is held to its encoder's own cost for a small struct.
 func TestHotPathsDoNotAllocate(t *testing.T) {
+	if raceEnabled {
+		t.Skip("allocation counts are meaningless under -race: sync.Pool drops items at random")
+	}
 	budget := map[string]float64{"JSON": 1}
 	for _, tc := range hotPaths {
 		t.Run(tc.name, func(t *testing.T) {
