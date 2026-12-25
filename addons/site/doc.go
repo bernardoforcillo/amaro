@@ -15,4 +15,8 @@
 //
 // [NormalizePath] is the single path normalization used for routes, redirects
 // and lookups, so the server and any checker agree on what a URL is.
+//
+// [Register] serves a build on an amaro app: [Middleware] answers redirects and
+// URL normalization, and [Handler] serves the files with their SEO, caching and
+// security headers.
 package site
