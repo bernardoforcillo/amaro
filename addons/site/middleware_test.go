@@ -188,3 +188,57 @@ func TestHSTSHeader(t *testing.T) {
 		t.Error("HSTS must be absent when not configured")
 	}
 }
+
+func TestForceHTTPSCacheHeaders(t *testing.T) {
+	on := Options{ForceHTTPS: true}
+	tests := []struct {
+		name  string
+		opts  Options
+		proto []string
+		code  int
+		vary  string
+		cache string
+	}{
+		{"pass through", on, []string{"https"}, 200, "X-Forwarded-Proto", ""},
+		{"no header", on, nil, 200, "X-Forwarded-Proto", ""},
+		{"redirect", on, []string{"http"}, 301, "X-Forwarded-Proto", "no-store"},
+		{"rightmost https", on, []string{"http, https"}, 200, "X-Forwarded-Proto", ""},
+		{"rightmost http", on, []string{"https, http"}, 301, "X-Forwarded-Proto", "no-store"},
+		{"last header line https", on, []string{"http", "https"}, 200, "X-Forwarded-Proto", ""},
+		{"last header line http", on, []string{"https", "http"}, 301, "X-Forwarded-Proto", "no-store"},
+		{"off", Options{}, []string{"http"}, 200, "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "http://example.com/about", nil)
+			for _, v := range tc.proto {
+				req.Header.Add("X-Forwarded-Proto", v)
+			}
+			rec := httptest.NewRecorder()
+			h := Middleware(mwManifest(), tc.opts)(func(c *amaro.Context) error { return c.String(200, "next") })
+			if err := h(amaro.NewContext(rec, req)); err != nil {
+				t.Fatal(err)
+			}
+			if rec.Code != tc.code || rec.Header().Get("Vary") != tc.vary || rec.Header().Get("Cache-Control") != tc.cache {
+				t.Errorf("code=%d Vary=%q Cache-Control=%q; want %d %q %q",
+					rec.Code, rec.Header().Get("Vary"), rec.Header().Get("Cache-Control"), tc.code, tc.vary, tc.cache)
+			}
+		})
+	}
+}
+
+func TestMiddlewarePanicsOnInvalidOrigin(t *testing.T) {
+	for _, origin := range []string{"", "example.com", "https://", "http://[::1"} {
+		t.Run(origin, func(t *testing.T) {
+			defer func() {
+				msg, _ := recover().(string)
+				if !strings.Contains(msg, "site: invalid manifest origin") || !strings.Contains(msg, "call Validate") {
+					t.Errorf("panic = %q", msg)
+				}
+			}()
+			m := mwManifest()
+			m.Origin = origin
+			Middleware(m, Options{})
+		})
+	}
+}

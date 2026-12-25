@@ -1,6 +1,7 @@
 package site
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,7 +14,11 @@ import (
 type Options struct {
 	HSTS       string // Strict-Transport-Security value, e.g. "max-age=31536000"; empty sends no header
 	HealthPath string // e.g. "/healthz"; empty disables it. Answers 200 "ok", uncached
-	ForceHTTPS bool   // redirect to https when X-Forwarded-Proto is http
+	// ForceHTTPS redirects to https when X-Forwarded-Proto is http. The proxy
+	// in front must set or overwrite that header: only its rightmost value,
+	// the one appended by the nearest proxy, is read. Responses then carry
+	// "Vary: X-Forwarded-Proto" and these redirects are not cacheable.
+	ForceHTTPS bool
 }
 
 // Middleware answers the requests that never reach a file: the health check,
@@ -25,11 +30,15 @@ type Options struct {
 // has to change; otherwise it is a rooted path. The query string is kept and a
 // fragment is never added. The host is never taken from the request, and a
 // rooted Location never starts with "//" or contains a backslash.
+//
+// Middleware panics if m.Origin does not parse or has no host, which
+// [Manifest.Validate] rules out.
 func Middleware(m *Manifest, opts Options) amaro.Middleware {
-	scheme, originHost := "https", ""
-	if u, err := url.Parse(m.Origin); err == nil {
-		scheme, originHost = u.Scheme, u.Host
+	u, err := url.Parse(m.Origin)
+	if err != nil || u.Host == "" {
+		panic(fmt.Sprintf("site: invalid manifest origin %q; call Validate", m.Origin))
 	}
+	scheme, originHost := u.Scheme, u.Host
 	originName := hostName(originHost)
 	aliases := make(map[string]bool, len(m.AliasHosts))
 	for _, a := range m.AliasHosts {
@@ -40,6 +49,9 @@ func Middleware(m *Manifest, opts Options) amaro.Middleware {
 	return func(next amaro.Handler) amaro.Handler {
 		return func(c *amaro.Context) error {
 			r := c.Request
+			if opts.ForceHTTPS {
+				c.Writer.Header().Add("Vary", "X-Forwarded-Proto")
+			}
 			if opts.HealthPath != "" && r.URL.Path == opts.HealthPath {
 				c.SetHeader("Cache-Control", "no-store")
 				c.SetHeader("Content-Type", "text/plain; charset=utf-8")
@@ -54,7 +66,7 @@ func Middleware(m *Manifest, opts Options) amaro.Middleware {
 				return c.String(http.StatusMethodNotAllowed, "method not allowed")
 			}
 
-			force := opts.ForceHTTPS && strings.EqualFold(firstValue(r.Header.Get("X-Forwarded-Proto")), "http")
+			force := opts.ForceHTTPS && strings.EqualFold(lastValue(r.Header.Values("X-Forwarded-Proto")), "http")
 			name := hostName(r.Host)
 			alias := name != originName && aliases[name]
 			p := NormalizePath(r.URL.Path, m.TrailingSlash)
@@ -85,6 +97,10 @@ func Middleware(m *Manifest, opts Options) amaro.Middleware {
 			loc = withQuery(loc, r.URL.RawQuery)
 			if !redirected {
 				status = http.StatusMovedPermanently
+			}
+			if force {
+				// A shared cache must not hand this to https clients.
+				c.SetHeader("Cache-Control", "no-store")
 			}
 			return c.Redirect(status, loc)
 		}
@@ -117,9 +133,14 @@ func safeRooted(p string) string {
 	return p
 }
 
-func firstValue(v string) string {
-	first, _, _ := strings.Cut(v, ",")
-	return strings.TrimSpace(first)
+// lastValue returns the rightmost comma-separated value of the last header
+// line, or "" if there is none.
+func lastValue(lines []string) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	v := lines[len(lines)-1]
+	return strings.TrimSpace(v[strings.LastIndexByte(v, ',')+1:])
 }
 
 // hostName lowercases a host and drops the port and a trailing dot.

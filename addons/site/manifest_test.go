@@ -146,6 +146,14 @@ func TestValidateProblems(t *testing.T) {
 		})
 	}
 
+	t.Run("redirect to route with query and fragment", func(t *testing.T) {
+		m := valid()
+		m.Redirects = []Redirect{{From: "/old", To: "/about?x=1"}, {From: "/older", To: "/about#top"}}
+		if err := m.Validate(); err != nil {
+			t.Fatalf("Validate() = %v", err)
+		}
+	})
+
 	t.Run("valid", func(t *testing.T) {
 		m := valid()
 		m.Redirects = []Redirect{

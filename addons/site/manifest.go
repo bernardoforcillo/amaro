@@ -15,7 +15,9 @@ import (
 // ManifestFile is the name of the manifest at the root of a build.
 const ManifestFile = "site-manifest.json"
 
-// Manifest is the parsed site-manifest.json (version 2).
+// Manifest is the parsed site-manifest.json (version 2). It must not be copied
+// after first use, and Redirects must not change after first use: the redirect
+// table is built once.
 type Manifest struct {
 	Schema        string     `json:"$schema,omitempty"`
 	Version       int        `json:"version"`
@@ -225,9 +227,9 @@ func (m *Manifest) Validate() error {
 		case !strings.HasPrefix(r.To, "/") || strings.HasPrefix(r.To, "//"):
 			add(f("to"), "must be a route path or an absolute URL, got %q", r.To)
 		default:
-			toParams, toOK := patternParams(r.To)
+			toParams, toOK := patternParams(tail)
 			if toOK && len(toParams) == 0 {
-				if !all[r.To] {
+				if !all[tail] {
 					add(f("to"), "%q is not a route", r.To)
 				}
 				break
