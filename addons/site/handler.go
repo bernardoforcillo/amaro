@@ -106,6 +106,8 @@ func Handler(m *Manifest, fsys fs.FS) (amaro.Handler, error) {
 	}
 
 	return func(c *amaro.Context) error {
+		// Also set by Register, ahead of Middleware; set here too because
+		// Handler can be used on its own.
 		setSecurityHeaders(c.Writer.Header())
 		if a := lookup(NormalizePath(c.Request.URL.Path, policy)); a != nil {
 			serveAsset(c, a)
@@ -147,8 +149,10 @@ func setSecurityHeaders(h http.Header) {
 	h.Set("X-Frame-Options", "DENY")
 }
 
-// negotiate picks the representation of a for the request's Accept-Encoding
-// and sets the headers that depend on it. Vary is added even for the identity
+// negotiate picks the representation of a for the request's Accept-Encoding:
+// br if accepted, else gzip, else identity. The server's preference wins: br
+// is chosen over gzip even when the client gives gzip a higher q.
+// It also sets the headers that depend on the choice. Vary is added even for the identity
 // response, so a shared cache does not hand it to every client.
 func negotiate(c *amaro.Context, a *asset) (body []byte, coding string) {
 	accept := strings.Join(c.Request.Header.Values("Accept-Encoding"), ",")
@@ -170,7 +174,7 @@ func negotiate(c *amaro.Context, a *asset) (body []byte, coding string) {
 }
 
 // acceptsEncoding reports whether Accept-Encoding allows coding, by name or
-// through "*", with a quality above zero.
+// through "*", with a quality above zero. A q that does not parse counts as 0.
 func acceptsEncoding(header, coding string) bool {
 	wildcard := false
 	for _, part := range strings.Split(header, ",") {
@@ -179,7 +183,7 @@ func acceptsEncoding(header, coding string) bool {
 		allowed := true
 		if k, v, ok := strings.Cut(params, "="); ok && strings.EqualFold(strings.TrimSpace(k), "q") {
 			q, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-			allowed = err != nil || q > 0
+			allowed = err == nil && q > 0 // an unreadable quality refuses
 		}
 		if strings.EqualFold(name, coding) {
 			return allowed
@@ -230,6 +234,10 @@ func serveNotFound(c *amaro.Context, a *asset) error {
 	c.SetHeader("Cache-Control", revalidateCacheControl)
 	if a == nil {
 		c.SetHeader("Content-Type", "text/plain; charset=utf-8")
+		if c.Request.Method == http.MethodHead {
+			c.Writer.WriteHeader(http.StatusNotFound)
+			return nil
+		}
 		return c.String(http.StatusNotFound, "not found")
 	}
 	body, _ := negotiate(c, a)

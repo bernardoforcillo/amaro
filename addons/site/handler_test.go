@@ -234,6 +234,9 @@ func TestNotFound(t *testing.T) {
 	if rec.Code != 404 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/plain") || rec.Body.Len() == 0 {
 		t.Errorf("textual: %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body)
 	}
+	if rec := get(t, m, siteFS(), "HEAD", "/nope", nil); rec.Code != 404 || rec.Body.Len() != 0 {
+		t.Errorf("textual HEAD = %d, %d body bytes", rec.Code, rec.Body.Len())
+	}
 }
 
 func TestHandlerErrors(t *testing.T) {
@@ -311,4 +314,42 @@ func TestRegisterServesThroughMiddleware(t *testing.T) {
 		t.Errorf("redirect = %d %q, user middleware %d", rec.Code, rec.Header().Get("Location"), len(order))
 	}
 	wantHeader(t, rec, "X-Content-Type-Options", "nosniff")
+}
+
+func TestRegisterAnswersOtherMethodsWith405(t *testing.T) {
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	if err := Register(app, siteManifest(), siteFS(), Options{HSTS: "max-age=1"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
+		for _, p := range []string{"/", "/p", "/nope"} {
+			rec := httptest.NewRecorder()
+			app.ServeHTTP(rec, httptest.NewRequest(method, p, nil))
+			if rec.Code != http.StatusMethodNotAllowed {
+				t.Errorf("%s %s = %d", method, p, rec.Code)
+			}
+			wantHeader(t, rec, "Allow", "GET, HEAD")
+			wantHeader(t, rec, "Strict-Transport-Security", "max-age=1")
+			wantHeader(t, rec, "X-Content-Type-Options", "nosniff")
+			wantHeader(t, rec, "Referrer-Policy", "strict-origin-when-cross-origin")
+			wantHeader(t, rec, "X-Frame-Options", "DENY")
+		}
+	}
+}
+
+func TestRegisterWithGetHeadOnlyRouter(t *testing.T) {
+	r := &countingRouter{}
+	if err := Register(r, siteManifest(), siteFS(), Options{}); err != nil || r.calls != 4 {
+		t.Errorf("err = %v, calls = %d, want 4", err, r.calls)
+	}
+}
+
+func TestAcceptsEncodingUnparsableQuality(t *testing.T) {
+	for header, want := range map[string]bool{
+		"br;q=abc": false, "br;q=": false, "*;q=x": false, "br": true, "br;q=0.5": true,
+	} {
+		if got := acceptsEncoding(header, "br"); got != want {
+			t.Errorf("%q = %v, want %v", header, got, want)
+		}
+	}
 }

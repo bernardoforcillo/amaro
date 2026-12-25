@@ -22,7 +22,8 @@ var (
 // injectHead returns shell with h inserted before </head>. The shell's <title>,
 // its meta tags with the same name or property and, for a new canonical, its
 // canonical link are removed, so none of them appears twice. A meta entry with
-// a "title" key is the <title>, as in vite-seo. A nil h or a shell without
+// a "title" key is the <title>, as in vite-seo: its value is the text and any
+// other key in that entry is ignored. A nil h or a shell without
 // </head> is returned unchanged.
 func injectHead(shell []byte, h *Head) []byte {
 	if h == nil {
