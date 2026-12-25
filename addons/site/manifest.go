@@ -26,6 +26,8 @@ type Manifest struct {
 	Routes        []Route    `json:"routes"`
 	Redirects     []Redirect `json:"redirects,omitempty"`
 	NotFound      string     `json:"notFound,omitempty"`
+
+	state tableState // lazily built redirect table
 }
 
 // Route is one URL the site answers, backed by a file in the build.
@@ -188,6 +190,7 @@ func (m *Manifest) Validate() error {
 		}
 	}
 
+	fromSeen := map[string]bool{}
 	for i, r := range m.Redirects {
 		f := func(name string) string { return fmt.Sprintf("redirects[%d].%s", i, name) }
 		fromParams, ok := patternParams(r.From)
@@ -196,31 +199,40 @@ func (m *Manifest) Validate() error {
 			add(f("from"), "must start with %q, got %q", "/", r.From)
 		case !ok:
 			add(f("from"), "invalid pattern %q: parameters need a name and *name must be the last segment", r.From)
+		case normalizeFrom(r.From, policy) != r.From:
+			add(f("from"), "is not normalized: %q should be %q", r.From, normalizeFrom(r.From, policy))
+		case fromSeen[r.From]:
+			add(f("from"), "duplicate redirect from %q", r.From)
 		case static[r.From]:
 			add(f("from"), "%q is a static route and cannot be redirected", r.From)
 		}
+		fromSeen[r.From] = true
 		switch r.Status {
 		case 0, 301, 308:
 		default:
 			add(f("status"), "must be 301 or 308, got %d", r.Status)
 		}
+		head, tail := splitTarget(r.To)
 		switch {
+		case strings.Contains(r.To, "\\"):
+			add(f("to"), "must not contain a backslash, got %q", r.To)
 		case isAbsoluteURL(r.To):
+			if strings.Contains(head, "*") {
+				add(f("to"), "parameters are not allowed in the host of %q", r.To)
+				break
+			}
+			checkToParams(add, f("to"), tail, r.From, fromParams)
 		case !strings.HasPrefix(r.To, "/") || strings.HasPrefix(r.To, "//"):
 			add(f("to"), "must be a route path or an absolute URL, got %q", r.To)
 		default:
-			toParams, _ := patternParams(r.To)
-			if len(toParams) == 0 {
+			toParams, toOK := patternParams(r.To)
+			if toOK && len(toParams) == 0 {
 				if !all[r.To] {
 					add(f("to"), "%q is not a route", r.To)
 				}
 				break
 			}
-			for _, p := range toParams {
-				if !contains(fromParams, p) {
-					add(f("to"), "parameter %q is not defined in from %q", p, r.From)
-				}
-			}
+			checkToParams(add, f("to"), tail, r.From, fromParams)
 		}
 	}
 
@@ -272,23 +284,6 @@ func isAbsoluteURL(s string) bool {
 	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
 }
 
-// patternParams returns the parameter names of a ":name"/"*name" pattern and
-// whether the pattern is syntactically valid.
-func patternParams(p string) ([]string, bool) {
-	var names []string
-	segs := strings.Split(p, "/")
-	for i, s := range segs {
-		if len(s) == 0 || (s[0] != ':' && s[0] != '*') {
-			continue
-		}
-		if len(s) == 1 || (s[0] == '*' && i != len(segs)-1) {
-			return names, false
-		}
-		names = append(names, s[1:])
-	}
-	return names, true
-}
-
 func contains(l []string, s string) bool {
 	for _, v := range l {
 		if v == s {
@@ -296,4 +291,50 @@ func contains(l []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// splitTarget splits a redirect target into the part that cannot carry
+// parameters (scheme and host of an absolute URL, empty for a path) and the
+// path part, without query or fragment.
+func splitTarget(to string) (head, tail string) {
+	if isAbsoluteURL(to) {
+		i := strings.Index(to, "://") + 3
+		if j := strings.IndexAny(to[i:], "/?#"); j >= 0 {
+			head, to = to[:i+j], to[i+j:]
+		} else {
+			return to, ""
+		}
+	}
+	if j := strings.IndexAny(to, "?#"); j >= 0 {
+		to = to[:j]
+	}
+	return head, to
+}
+
+// checkToParams reports a misplaced parameter in a redirect target path and
+// every parameter that the pattern in from does not define.
+func checkToParams(add func(field, format string, args ...any), field, tail, from string, fromParams []string) {
+	toParams, ok := patternParams(tail)
+	if !ok {
+		add(field, "invalid pattern %q: parameters need a name and *name must be the last segment", tail)
+		return
+	}
+	for _, p := range toParams {
+		if !contains(fromParams, p) {
+			add(field, "parameter %q is not defined in from %q", p, from)
+		}
+	}
+}
+
+// normalizeFrom is NormalizePath for a redirect source. A trailing "*name"
+// matches the rest of the path, so it must not take part in the extension
+// check that decides whether "always" adds a slash.
+func normalizeFrom(from, policy string) string {
+	i := strings.LastIndex(from, "/")
+	if i < 0 || !strings.HasPrefix(from[i+1:], "*") {
+		return NormalizePath(from, policy)
+	}
+	const marker = "splat.x"
+	n := NormalizePath(from[:i+1]+marker, policy)
+	return strings.TrimSuffix(n, marker) + from[i+1:]
 }

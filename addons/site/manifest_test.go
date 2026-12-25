@@ -97,6 +97,36 @@ func TestValidateProblems(t *testing.T) {
 		{"redirect splat not last", func(m *Manifest) {
 			m.Redirects = []Redirect{{From: "/old/*rest/x", To: "/"}}
 		}, "redirects[0].from"},
+		{"redirect from not normalized", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old/", To: "/"}}
+		}, "redirects[0].from"},
+		{"redirect from double slash", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "//old", To: "/"}}
+		}, "redirects[0].from"},
+		{"redirect from duplicate", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old", To: "/"}, {From: "/old", To: "/about"}}
+		}, "redirects[1].from"},
+		{"redirect to backslash", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old", To: "/\\evil.example"}}
+		}, "redirects[0].to"},
+		{"redirect to backslash with param", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old/:a", To: "/\\:a"}}
+		}, "redirects[0].to"},
+		{"redirect to protocol relative", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old", To: "//evil.example"}}
+		}, "redirects[0].to"},
+		{"redirect to protocol relative with param", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old/:a", To: "//evil.example/:a"}}
+		}, "redirects[0].to"},
+		{"redirect to absolute backslash", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old", To: "https://a.example/\\b"}}
+		}, "redirects[0].to"},
+		{"redirect to splat not last", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old/*rest", To: "/notes/*rest/x"}}
+		}, "redirects[0].to"},
+		{"redirect to nameless param", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old/:a", To: "/notes/:"}}
+		}, "redirects[0].to"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,6 +217,9 @@ func schemaProps(t *testing.T, obj any) map[string]bool {
 func jsonTags(typ reflect.Type) map[string]bool {
 	out := map[string]bool{}
 	for i := 0; i < typ.NumField(); i++ {
+		if !typ.Field(i).IsExported() {
+			continue
+		}
 		name := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
 		out[name] = true
 	}
