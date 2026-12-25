@@ -1,0 +1,136 @@
+package site
+
+import (
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func testManifest(routes ...Route) *Manifest {
+	return &Manifest{Version: 2, Origin: "https://example.com", Routes: routes}
+}
+
+func TestIndexUsesPrecompressedSidecars(t *testing.T) {
+	fsys := fstest.MapFS{
+		"a.html":    {Data: []byte("<p>plain</p>")},
+		"a.html.br": {Data: []byte("BR-BYTES")},
+		"a.html.gz": {Data: []byte("GZ-BYTES")},
+	}
+	idx, err := buildIndex(fsys, testManifest(Route{Path: "/a", File: "a.html", Kind: KindStatic, Index: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := idx["/a"]
+	if a == nil {
+		t.Fatalf("route /a missing, keys: %v", keys(idx))
+	}
+	if string(a.br) != "BR-BYTES" || string(a.gzip) != "GZ-BYTES" || string(a.body) != "<p>plain</p>" {
+		t.Fatalf("unexpected bodies: %q %q %q", a.body, a.br, a.gzip)
+	}
+	for _, k := range []string{"/a.html.br", "/a.html.gz"} {
+		if _, ok := idx[k]; ok {
+			t.Errorf("%s must not be served as a resource", k)
+		}
+	}
+	if !strings.HasPrefix(a.etag, `"`) || strings.Contains(a.etag, "-br") {
+		t.Errorf("etag = %s", a.etag)
+	}
+	if a.etagFor("br") != strings.TrimSuffix(a.etag, `"`)+`-br"` {
+		t.Errorf("br etag = %s", a.etagFor("br"))
+	}
+	if a.etagFor("gzip") != strings.TrimSuffix(a.etag, `"`)+`-gz"` {
+		t.Errorf("gz etag = %s", a.etagFor("gzip"))
+	}
+}
+
+func TestIndexGzipsAtStartup(t *testing.T) {
+	fsys := fstest.MapFS{
+		"b.css":   {Data: []byte(strings.Repeat("body{color:red}", 140))},
+		"s.css":   {Data: []byte(strings.Repeat("a", 500))},
+		"img.png": {Data: []byte(strings.Repeat("x", 4096))},
+	}
+	idx, err := buildIndex(fsys, testManifest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx["/b.css"].gzip == nil {
+		t.Error("2 KiB css should be gzipped")
+	}
+	if idx["/s.css"].gzip != nil {
+		t.Error("500 B css should not be gzipped")
+	}
+	if idx["/img.png"].gzip != nil {
+		t.Error("png should not be gzipped")
+	}
+}
+
+func TestCacheControlByPath(t *testing.T) {
+	fsys := fstest.MapFS{
+		"assets/x-abc.js": {Data: []byte("1")},
+		"index.html":      {Data: []byte("<p>")},
+		"robots.txt":      {Data: []byte("User-agent: *")},
+	}
+	idx, err := buildIndex(fsys, testManifest(Route{Path: "/", File: "index.html", Kind: KindStatic, Index: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := idx["/assets/x-abc.js"].cacheControl; got != "public, max-age=31536000, immutable" {
+		t.Errorf("asset cache = %q", got)
+	}
+	if got := idx["/"].cacheControl; got != "no-cache" {
+		t.Errorf("index cache = %q", got)
+	}
+	if got := idx["/robots.txt"].cacheControl; got != "no-cache" {
+		t.Errorf("robots cache = %q", got)
+	}
+}
+
+func TestAlternateLinkAndNoindex(t *testing.T) {
+	fsys := fstest.MapFS{
+		"p.html": {Data: []byte("<p>")},
+		"p.md":   {Data: []byte("# p")},
+		"q.html": {Data: []byte("<q>")},
+		"d.html": {Data: []byte("<d>")},
+		"c.html": {Data: []byte("<c>")},
+		"c.md":   {Data: []byte("# c")},
+	}
+	m := testManifest(
+		Route{Path: "/p", File: "p.html", Kind: KindStatic, Index: true, Alternates: []Alternate{{Path: "/p.md", Type: "text/markdown"}}},
+		Route{Path: "/q", File: "q.html", Kind: KindStatic, Index: false},
+		Route{Path: "/d", File: "d.html", Kind: KindDynamic, Index: true, Headers: map[string]string{"X-A": "b"}},
+		Route{Path: "/c", File: "c.html", Kind: KindStatic, Index: true, Canonical: "/canon", Alternates: []Alternate{{Path: "/c.md", Type: "text/markdown"}}},
+	)
+	idx, err := buildIndex(fsys, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := idx["/p.md"].link, `<https://example.com/p>; rel="canonical"`; got != want {
+		t.Errorf("link = %q, want %q", got, want)
+	}
+	if got, want := idx["/c.md"].link, `<https://example.com/canon>; rel="canonical"`; got != want {
+		t.Errorf("link = %q, want %q", got, want)
+	}
+	if idx["/p"].link != "" || idx["/p"].noindex {
+		t.Error("indexed route must have no link and no noindex")
+	}
+	if !idx["/q"].noindex {
+		t.Error("index:false route must be noindex")
+	}
+	if !idx["/d"].noindex {
+		t.Error("dynamic route must be noindex")
+	}
+	if idx["/d"].headers["X-A"] != "b" {
+		t.Errorf("route headers lost: %v", idx["/d"].headers)
+	}
+	if _, ok := idx["/p.html"]; ok {
+		t.Error("route file must be keyed by route path only")
+	}
+}
+
+func keys(m map[string]*asset) []string {
+	var k []string
+	for key := range m {
+		k = append(k, key)
+	}
+	return k
+}
