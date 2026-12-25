@@ -1,0 +1,24 @@
+{
+  "$schema": "https://github.com/bernardoforcillo/amaro/addons/site/schema/site-manifest.v2.schema.json",
+  "version": 2,
+  "origin": "https://example.com",
+  "trailingSlash": "never",
+  "aliasHosts": ["www.example.com"],
+  "generatedAt": "2026-12-25T10:00:00Z",
+  "routes": [
+    {"path": "/", "file": "index.html", "kind": "static", "index": true, "lastmod": "2026-12-01"},
+    {"path": "/about", "file": "about/index.html", "kind": "static", "index": true},
+    {"path": "/docs.md", "file": "docs.md", "kind": "static", "index": false,
+     "canonical": "/docs", "headers": {"X-Custom": "1"}},
+    {"path": "/notes/:slug", "file": "notes/index.html", "kind": "dynamic", "index": false,
+     "head": {
+       "meta": [{"name": "robots", "content": "noindex"}],
+       "links": [{"rel": "canonical", "href": "/notes"}],
+       "scripts": [{"type": "application/ld+json", "children": "{}"}]
+     }}
+  ],
+  "redirects": [
+    {"from": "/old", "to": "/about", "status": 308}
+  ],
+  "notFound": "404.html"
+}

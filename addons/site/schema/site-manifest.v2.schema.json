@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/bernardoforcillo/amaro/addons/site/schema/site-manifest.v2.schema.json",
+  "title": "Amaro site manifest v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "origin", "generatedAt", "routes"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 2 },
+    "origin": {
+      "type": "string",
+      "pattern": "^https?://[^/]+$",
+      "description": "Canonical origin: http or https, no path, no trailing slash."
+    },
+    "trailingSlash": { "enum": ["never", "always", "ignore"], "default": "never" },
+    "aliasHosts": { "type": "array", "items": { "type": "string" } },
+    "generatedAt": { "type": "string", "format": "date-time" },
+    "routes": { "type": "array", "items": { "$ref": "#/$defs/route" } },
+    "redirects": { "type": "array", "items": { "$ref": "#/$defs/redirect" } },
+    "notFound": { "type": "string", "description": "Relative path of the 404 file." }
+  },
+  "$defs": {
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "file", "kind", "index"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^/" },
+        "file": { "type": "string", "description": "Relative file in the build, no '..'." },
+        "kind": { "enum": ["static", "dynamic"] },
+        "index": { "type": "boolean" },
+        "canonical": { "type": "string" },
+        "lastmod": { "type": "string", "description": "YYYY-MM-DD or RFC 3339." },
+        "alternates": { "type": "array", "items": { "$ref": "#/$defs/alternate" } },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+        "head": { "$ref": "#/$defs/head", "description": "Only valid on dynamic routes." }
+      }
+    },
+    "alternate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "type"],
+      "properties": {
+        "path": { "type": "string" },
+        "type": { "type": "string" }
+      }
+    },
+    "redirect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to"],
+      "properties": {
+        "from": { "type": "string", "pattern": "^/", "description": "Supports :name (one segment) and *name (rest)." },
+        "to": { "type": "string" },
+        "status": { "enum": [301, 308] }
+      }
+    },
+    "head": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "meta": { "type": "array", "items": { "type": "object", "additionalProperties": { "type": "string" } } },
+        "links": { "type": "array", "items": { "type": "object", "additionalProperties": { "type": "string" } } },
+        "scripts": { "type": "array", "items": { "$ref": "#/$defs/script" } }
+      }
+    },
+    "script": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "children"],
+      "properties": {
+        "type": { "type": "string" },
+        "children": { "type": "string" }
+      }
+    }
+  }
+}

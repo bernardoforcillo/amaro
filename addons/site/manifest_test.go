@@ -1,0 +1,230 @@
+package site
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+func TestParseValidManifest(t *testing.T) {
+	data, err := os.ReadFile("testdata/valid.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(data)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if m.Version != 2 || m.Origin != "https://example.com" || m.TrailingSlash != "never" {
+		t.Errorf("header fields wrong: %+v", m)
+	}
+	if !reflect.DeepEqual(m.AliasHosts, []string{"www.example.com"}) {
+		t.Errorf("AliasHosts = %v", m.AliasHosts)
+	}
+	if m.GeneratedAt.IsZero() {
+		t.Error("GeneratedAt not parsed")
+	}
+	if len(m.Routes) != 4 {
+		t.Fatalf("routes = %d, want 4", len(m.Routes))
+	}
+	dyn := m.Routes[3]
+	if dyn.Path != "/notes/:slug" || dyn.Kind != "dynamic" || dyn.Head == nil {
+		t.Errorf("dynamic route wrong: %+v", dyn)
+	}
+	if dyn.Head.Meta[0]["name"] != "robots" || dyn.Head.Scripts[0].Type != "application/ld+json" {
+		t.Errorf("head wrong: %+v", dyn.Head)
+	}
+	if m.Routes[2].Canonical != "/docs" || m.Routes[2].Headers["X-Custom"] != "1" {
+		t.Errorf("route 2 wrong: %+v", m.Routes[2])
+	}
+	if len(m.Redirects) != 1 || m.Redirects[0].Status != 308 || m.NotFound != "404.html" {
+		t.Errorf("redirects/notFound wrong: %+v %q", m.Redirects, m.NotFound)
+	}
+}
+
+func valid() *Manifest {
+	return &Manifest{
+		Version: 2,
+		Origin:  "https://example.com",
+		Routes: []Route{
+			{Path: "/", File: "index.html", Kind: "static", Index: true},
+			{Path: "/about", File: "about.html", Kind: "static", Index: true},
+			{Path: "/notes/:slug", File: "n.html", Kind: "dynamic"},
+		},
+	}
+}
+
+func TestValidateProblems(t *testing.T) {
+	tests := []struct {
+		name  string
+		edit  func(m *Manifest)
+		field string
+	}{
+		{"version", func(m *Manifest) { m.Version = 1 }, "version"},
+		{"origin empty", func(m *Manifest) { m.Origin = "" }, "origin"},
+		{"origin relative", func(m *Manifest) { m.Origin = "example.com" }, "origin"},
+		{"origin scheme", func(m *Manifest) { m.Origin = "ftp://example.com" }, "origin"},
+		{"origin path", func(m *Manifest) { m.Origin = "https://example.com/base" }, "origin"},
+		{"origin trailing slash", func(m *Manifest) { m.Origin = "https://example.com/" }, "origin"},
+		{"trailingSlash", func(m *Manifest) { m.TrailingSlash = "sometimes" }, "trailingSlash"},
+		{"path not normalized", func(m *Manifest) { m.Routes[1].Path = "/about/" }, "routes[1].path"},
+		{"path no leading slash", func(m *Manifest) { m.Routes[1].Path = "about" }, "routes[1].path"},
+		{"path duplicate", func(m *Manifest) { m.Routes[1].Path = "/" }, "routes[1].path"},
+		{"kind", func(m *Manifest) { m.Routes[1].Kind = "weird" }, "routes[1].kind"},
+		{"head on static", func(m *Manifest) { m.Routes[1].Head = &Head{} }, "routes[1].head"},
+		{"file absolute", func(m *Manifest) { m.Routes[1].File = "/etc/passwd" }, "routes[1].file"},
+		{"file dotdot", func(m *Manifest) { m.Routes[1].File = "../x.html" }, "routes[1].file"},
+		{"file empty", func(m *Manifest) { m.Routes[1].File = "" }, "routes[1].file"},
+		{"notFound dotdot", func(m *Manifest) { m.NotFound = "../404.html" }, "notFound"},
+		{"redirect from static", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/about", To: "/"}}
+		}, "redirects[0].from"},
+		{"redirect to unknown", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old", To: "/nowhere"}}
+		}, "redirects[0].to"},
+		{"redirect status", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old", To: "/", Status: 302}}
+		}, "redirects[0].status"},
+		{"redirect param undefined", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old/:a", To: "/notes/:b"}}
+		}, "redirects[0].to"},
+		{"redirect splat undefined", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old", To: "/notes/*rest"}}
+		}, "redirects[0].to"},
+		{"redirect splat not last", func(m *Manifest) {
+			m.Redirects = []Redirect{{From: "/old/*rest/x", To: "/"}}
+		}, "redirects[0].from"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m := valid()
+			tc.edit(m)
+			err := m.Validate()
+			ve, ok := err.(*ValidationError)
+			if !ok {
+				t.Fatalf("Validate() = %v, want *ValidationError", err)
+			}
+			for _, p := range ve.Problems {
+				if p.Field == tc.field {
+					return
+				}
+			}
+			t.Errorf("no problem for field %q in %v", tc.field, ve.Problems)
+		})
+	}
+
+	t.Run("valid", func(t *testing.T) {
+		m := valid()
+		m.Redirects = []Redirect{
+			{From: "/old", To: "/about"},
+			{From: "/blog/:slug", To: "/notes/:slug", Status: 301},
+			{From: "/legacy/*rest", To: "https://other.example/x"},
+		}
+		if err := m.Validate(); err != nil {
+			t.Fatalf("Validate() = %v", err)
+		}
+	})
+
+	t.Run("two violations reported", func(t *testing.T) {
+		m := valid()
+		m.Version = 3
+		m.Routes[1].Kind = "weird"
+		ve, ok := m.Validate().(*ValidationError)
+		if !ok || len(ve.Problems) != 2 {
+			t.Fatalf("got %v, want 2 problems", ve)
+		}
+		msg := ve.Error()
+		if !strings.Contains(msg, "version") || !strings.Contains(msg, "routes[1].kind") {
+			t.Errorf("Error() = %q", msg)
+		}
+	})
+}
+
+func TestParseRejectsUnknownFields(t *testing.T) {
+	_, err := Parse([]byte(`{"version":2,"origin":"https://a.b","generatedAt":"2026-01-01T00:00:00Z","routes":[],"bogus":1}`))
+	if err == nil || !strings.Contains(err.Error(), "bogus") {
+		t.Fatalf("err = %v, want unknown field error", err)
+	}
+}
+
+func TestLoadFailsLoudly(t *testing.T) {
+	_, err := Load(fstest.MapFS{})
+	if err == nil || !strings.Contains(err.Error(), "site-manifest.json") {
+		t.Errorf("empty FS: err = %v", err)
+	}
+	_, err = Load(fstest.MapFS{ManifestFile: {Data: []byte(`{"version": 2,`)}})
+	if err == nil || !strings.Contains(err.Error(), "site-manifest.json") || !strings.Contains(err.Error(), "unexpected end") {
+		t.Errorf("truncated: err = %v", err)
+	}
+	data, _ := os.ReadFile("testdata/valid.json")
+	m, err := Load(fstest.MapFS{ManifestFile: {Data: data}})
+	if err != nil || m.Origin != "https://example.com" {
+		t.Errorf("valid: %v %v", m, err)
+	}
+}
+
+// schemaProps returns the keys of properties of a JSON schema object.
+func schemaProps(t *testing.T, obj any) map[string]bool {
+	t.Helper()
+	m, ok := obj.(map[string]any)
+	if !ok {
+		t.Fatalf("schema node is %T", obj)
+	}
+	props, ok := m["properties"].(map[string]any)
+	if !ok {
+		t.Fatalf("no properties in %v", m)
+	}
+	out := map[string]bool{}
+	for k := range props {
+		out[k] = true
+	}
+	return out
+}
+
+func jsonTags(typ reflect.Type) map[string]bool {
+	out := map[string]bool{}
+	for i := 0; i < typ.NumField(); i++ {
+		name := strings.Split(typ.Field(i).Tag.Get("json"), ",")[0]
+		out[name] = true
+	}
+	return out
+}
+
+func TestSchemaMatchesTypes(t *testing.T) {
+	var root map[string]any
+	if err := json.Unmarshal(Schema(), &root); err != nil {
+		t.Fatalf("schema is not valid JSON: %v", err)
+	}
+	if root["$id"] != "https://github.com/bernardoforcillo/amaro/addons/site/schema/site-manifest.v2.schema.json" {
+		t.Errorf("$id = %v", root["$id"])
+	}
+	if root["additionalProperties"] != false {
+		t.Error("root additionalProperties must be false")
+	}
+	defs, _ := root["$defs"].(map[string]any)
+	cases := []struct {
+		name string
+		node any
+		typ  reflect.Type
+	}{
+		{"manifest", root, reflect.TypeOf(Manifest{})},
+		{"route", defs["route"], reflect.TypeOf(Route{})},
+		{"alternate", defs["alternate"], reflect.TypeOf(Alternate{})},
+		{"redirect", defs["redirect"], reflect.TypeOf(Redirect{})},
+		{"head", defs["head"], reflect.TypeOf(Head{})},
+		{"script", defs["script"], reflect.TypeOf(Script{})},
+	}
+	for _, c := range cases {
+		if c.node == nil {
+			t.Errorf("%s: missing from schema", c.name)
+			continue
+		}
+		got, want := schemaProps(t, c.node), jsonTags(c.typ)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: schema properties %v != struct tags %v", c.name, got, want)
+		}
+	}
+}

@@ -1,0 +1,299 @@
+package site
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"strings"
+	"time"
+)
+
+// ManifestFile is the name of the manifest at the root of a build.
+const ManifestFile = "site-manifest.json"
+
+// Manifest is the parsed site-manifest.json (version 2).
+type Manifest struct {
+	Schema        string     `json:"$schema,omitempty"`
+	Version       int        `json:"version"`
+	Origin        string     `json:"origin"`
+	TrailingSlash string     `json:"trailingSlash,omitempty"`
+	AliasHosts    []string   `json:"aliasHosts,omitempty"`
+	GeneratedAt   time.Time  `json:"generatedAt"`
+	Routes        []Route    `json:"routes"`
+	Redirects     []Redirect `json:"redirects,omitempty"`
+	NotFound      string     `json:"notFound,omitempty"`
+}
+
+// Route is one URL the site answers, backed by a file in the build.
+type Route struct {
+	Path       string            `json:"path"`
+	File       string            `json:"file"`
+	Kind       string            `json:"kind"` // "static" | "dynamic"
+	Index      bool              `json:"index"`
+	Canonical  string            `json:"canonical,omitempty"`
+	Lastmod    string            `json:"lastmod,omitempty"` // YYYY-MM-DD or RFC 3339
+	Alternates []Alternate       `json:"alternates,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Head       *Head             `json:"head,omitempty"` // dynamic routes only
+}
+
+// Alternate points at another representation of a route.
+type Alternate struct {
+	Path string `json:"path"`
+	Type string `json:"type"`
+}
+
+// Redirect sends From to To. From may use ":name" (one segment) and "*name"
+// (the rest of the path); parameters used in To must be defined in From.
+type Redirect struct {
+	From   string `json:"from"`
+	To     string `json:"to"`
+	Status int    `json:"status,omitempty"` // 301 (default) or 308
+}
+
+// Head has the same shape as Head in vite-seo (src/types.ts).
+type Head struct {
+	Meta    []map[string]string `json:"meta,omitempty"`
+	Links   []map[string]string `json:"links,omitempty"`
+	Scripts []Script            `json:"scripts,omitempty"`
+}
+
+// Script is an inline script injected into the head of a dynamic route.
+type Script struct {
+	Type     string `json:"type"`
+	Children string `json:"children"`
+}
+
+// Route kinds.
+const (
+	KindStatic  = "static"
+	KindDynamic = "dynamic"
+)
+
+// Problem is one validation failure. Field is a path such as "routes[3].path".
+type Problem struct {
+	Field   string
+	Message string
+}
+
+// ValidationError lists every problem found in a manifest.
+type ValidationError struct {
+	Problems []Problem
+}
+
+func (e *ValidationError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "invalid site manifest: %d problem(s)", len(e.Problems))
+	for _, p := range e.Problems {
+		fmt.Fprintf(&b, "\n  %s: %s", p.Field, p.Message)
+	}
+	return b.String()
+}
+
+// Parse decodes and validates a manifest. Unknown fields are an error.
+func Parse(data []byte) (*Manifest, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var m Manifest
+	if err := dec.Decode(&m); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			err = errors.New("unexpected end of JSON input")
+		}
+		return nil, fmt.Errorf("decode manifest: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, fmt.Errorf("decode manifest: unexpected data after the top-level object")
+	}
+	if err := m.Validate(); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// Load reads and validates ManifestFile from the root of fsys. The error
+// always names the file.
+func Load(fsys fs.FS) (*Manifest, error) {
+	data, err := fs.ReadFile(fsys, ManifestFile)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", ManifestFile, err)
+	}
+	m, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", ManifestFile, err)
+	}
+	return m, nil
+}
+
+// Validate checks the manifest against the v2 rules and returns a
+// *ValidationError listing every problem, or nil.
+func (m *Manifest) Validate() error {
+	var ps []Problem
+	add := func(field, format string, args ...any) {
+		ps = append(ps, Problem{Field: field, Message: fmt.Sprintf(format, args...)})
+	}
+
+	if m.Version != 2 {
+		add("version", "must be 2, got %d", m.Version)
+	}
+	if msg := checkOrigin(m.Origin); msg != "" {
+		add("origin", "%s", msg)
+	}
+	policy := m.TrailingSlash
+	switch policy {
+	case "", TrailingSlashNever, TrailingSlashAlways, TrailingSlashIgnore:
+	default:
+		add("trailingSlash", "must be never, always or ignore, got %q", policy)
+		policy = ""
+	}
+
+	seen := map[string]bool{}
+	static := map[string]bool{}
+	all := map[string]bool{}
+	for i, r := range m.Routes {
+		f := func(name string) string { return fmt.Sprintf("routes[%d].%s", i, name) }
+		switch {
+		case !strings.HasPrefix(r.Path, "/"):
+			add(f("path"), "must start with %q, got %q", "/", r.Path)
+		case NormalizePath(r.Path, policy) != r.Path:
+			add(f("path"), "is not normalized: %q should be %q", r.Path, NormalizePath(r.Path, policy))
+		case seen[r.Path]:
+			add(f("path"), "duplicate path %q", r.Path)
+		}
+		seen[r.Path] = true
+		all[r.Path] = true
+		switch r.Kind {
+		case KindStatic:
+			static[r.Path] = true
+		case KindDynamic:
+		default:
+			add(f("kind"), "must be static or dynamic, got %q", r.Kind)
+		}
+		if r.Head != nil && r.Kind != KindDynamic {
+			add(f("head"), "is only allowed on dynamic routes")
+		}
+		if msg := checkRelFile(r.File); msg != "" {
+			add(f("file"), "%s", msg)
+		}
+		if r.Lastmod != "" && !validLastmod(r.Lastmod) {
+			add(f("lastmod"), "must be YYYY-MM-DD or RFC 3339, got %q", r.Lastmod)
+		}
+	}
+	if m.NotFound != "" {
+		if msg := checkRelFile(m.NotFound); msg != "" {
+			add("notFound", "%s", msg)
+		}
+	}
+
+	for i, r := range m.Redirects {
+		f := func(name string) string { return fmt.Sprintf("redirects[%d].%s", i, name) }
+		fromParams, ok := patternParams(r.From)
+		switch {
+		case !strings.HasPrefix(r.From, "/"):
+			add(f("from"), "must start with %q, got %q", "/", r.From)
+		case !ok:
+			add(f("from"), "invalid pattern %q: parameters need a name and *name must be the last segment", r.From)
+		case static[r.From]:
+			add(f("from"), "%q is a static route and cannot be redirected", r.From)
+		}
+		switch r.Status {
+		case 0, 301, 308:
+		default:
+			add(f("status"), "must be 301 or 308, got %d", r.Status)
+		}
+		switch {
+		case isAbsoluteURL(r.To):
+		case !strings.HasPrefix(r.To, "/") || strings.HasPrefix(r.To, "//"):
+			add(f("to"), "must be a route path or an absolute URL, got %q", r.To)
+		default:
+			toParams, _ := patternParams(r.To)
+			if len(toParams) == 0 {
+				if !all[r.To] {
+					add(f("to"), "%q is not a route", r.To)
+				}
+				break
+			}
+			for _, p := range toParams {
+				if !contains(fromParams, p) {
+					add(f("to"), "parameter %q is not defined in from %q", p, r.From)
+				}
+			}
+		}
+	}
+
+	if len(ps) == 0 {
+		return nil
+	}
+	return &ValidationError{Problems: ps}
+}
+
+func checkOrigin(o string) string {
+	if o == "" {
+		return "is required"
+	}
+	u, err := url.Parse(o)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return fmt.Sprintf("must be an absolute http or https URL, got %q", o)
+	}
+	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil || strings.HasSuffix(o, "/") {
+		return fmt.Sprintf("must have no path, query or trailing slash, got %q", o)
+	}
+	return ""
+}
+
+func checkRelFile(f string) string {
+	if f == "" {
+		return "is required"
+	}
+	if strings.HasPrefix(f, "/") || strings.Contains(f, "\\") {
+		return fmt.Sprintf("must be a relative slash path, got %q", f)
+	}
+	for _, seg := range strings.Split(f, "/") {
+		if seg == ".." {
+			return fmt.Sprintf("must not contain '..', got %q", f)
+		}
+	}
+	return ""
+}
+
+func validLastmod(s string) bool {
+	if _, err := time.Parse("2006-01-02", s); err == nil {
+		return true
+	}
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
+}
+
+func isAbsoluteURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+}
+
+// patternParams returns the parameter names of a ":name"/"*name" pattern and
+// whether the pattern is syntactically valid.
+func patternParams(p string) ([]string, bool) {
+	var names []string
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		if len(s) == 0 || (s[0] != ':' && s[0] != '*') {
+			continue
+		}
+		if len(s) == 1 || (s[0] == '*' && i != len(segs)-1) {
+			return names, false
+		}
+		names = append(names, s[1:])
+	}
+	return names, true
+}
+
+func contains(l []string, s string) bool {
+	for _, v := range l {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
