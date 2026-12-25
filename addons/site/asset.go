@@ -5,8 +5,10 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"path"
+	"sort"
 	"strings"
 	"time"
 )
@@ -55,8 +57,8 @@ func (a *asset) etagFor(coding string) string {
 // buildIndex prepares every file of the build, keyed by normalized URL path.
 // Route files are keyed by their route path, alternates by their own path and
 // every other file by "/"+name. Pre-compressed .br/.gz siblings are attached
-// to their file and never served on their own. Routes and alternates whose
-// file is missing from fsys are skipped.
+// to their file and never served on their own. A route or alternate whose file
+// is missing from fsys is an error.
 func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 	policy := m.TrailingSlash
 	index := make(map[string]*asset)
@@ -77,25 +79,24 @@ func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 	}
 
 	load := func(name string) (*asset, error) {
-		if _, ok := files[name]; !ok {
-			return nil, nil
-		}
 		return loadAsset(fsys, files, name, m.GeneratedAt)
 	}
+	cleanName := func(p string) string { return strings.TrimPrefix(path.Clean("/"+p), "/") }
 	copyOf := func(a *asset) *asset {
 		c := *a
 		return &c
 	}
 
 	for _, r := range m.Routes {
-		a, err := load(r.File)
+		file := cleanName(r.File)
+		if _, ok := files[file]; !ok {
+			return nil, fmt.Errorf("site: route %q: file %q not in build", r.Path, r.File)
+		}
+		a, err := load(file)
 		if err != nil {
 			return nil, err
 		}
-		if a == nil {
-			continue
-		}
-		routeFile[r.File] = true
+		routeFile[file] = true
 		a = copyOf(a)
 		a.noindex = !r.Index || r.Kind == KindDynamic
 		if len(r.Headers) > 0 {
@@ -111,13 +112,13 @@ func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 			canonical = r.Path
 		}
 		for _, alt := range r.Alternates {
-			name := strings.TrimPrefix(path.Clean("/"+alt.Path), "/")
+			name := cleanName(alt.Path)
+			if _, ok := files[name]; !ok {
+				return nil, fmt.Errorf("site: route %q: alternate %q: file %q not in build", r.Path, alt.Path, name)
+			}
 			b, err := load(name)
 			if err != nil {
 				return nil, err
-			}
-			if b == nil {
-				continue
 			}
 			routeFile[name] = true
 			b = copyOf(b)
@@ -126,7 +127,12 @@ func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 		}
 	}
 
+	names := make([]string, 0, len(files))
 	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
 		if routeFile[name] || isSidecar(name) {
 			continue
 		}

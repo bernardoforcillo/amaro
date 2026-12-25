@@ -134,3 +134,35 @@ func keys(m map[string]*asset) []string {
 	}
 	return k
 }
+
+func TestIndexMissingRouteFileIsError(t *testing.T) {
+	_, err := buildIndex(fstest.MapFS{}, testManifest(Route{Path: "/a", File: "a.html", Kind: KindStatic, Index: true}))
+	if err == nil || !strings.Contains(err.Error(), `"/a"`) || !strings.Contains(err.Error(), `"a.html"`) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestIndexMissingAlternateFileIsError(t *testing.T) {
+	fsys := fstest.MapFS{"a.html": {Data: []byte("<p>")}}
+	_, err := buildIndex(fsys, testManifest(Route{Path: "/a", File: "a.html", Kind: KindStatic, Index: true,
+		Alternates: []Alternate{{Path: "/a.md", Type: "text/markdown"}}}))
+	if err == nil || !strings.Contains(err.Error(), "a.md") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestIndexCleansRouteFile(t *testing.T) {
+	fsys := fstest.MapFS{"a.html": {Data: []byte("<p>")}, "b.html": {Data: []byte("<b>")}}
+	idx, err := buildIndex(fsys, testManifest(
+		Route{Path: "/a", File: "./a.html", Kind: KindStatic, Index: true},
+		Route{Path: "/b", File: "/b.html", Kind: KindStatic, Index: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if idx["/a"] == nil || idx["/b"] == nil {
+		t.Fatalf("keys: %v", keys(idx))
+	}
+	if _, ok := idx["/a.html"]; ok {
+		t.Error("route file must not also be keyed by name")
+	}
+}
