@@ -28,11 +28,11 @@ const (
 
 // BaselineError is why one ref of [LoadBaseline] could not be used.
 type BaselineError struct {
-	Source string // the ref
+	Source string // the ref, without credentials
 	Err    error
 }
 
-func (e *BaselineError) Error() string { return e.Source + ": " + e.Err.Error() }
+func (e *BaselineError) Error() string { return displayRef(e.Source) + ": " + e.Err.Error() }
 
 // Unwrap returns the cause.
 func (e *BaselineError) Unwrap() error { return e.Err }
@@ -46,6 +46,10 @@ func (e *BaselineError) Unwrap() error { return e.Err }
 // The paths are decoded, normalized without trailing slash, sorted and unique.
 // A sitemap URL on a host other than the one of origin or one of aliasHosts is
 // ignored; a ref whose sitemaps list URLs and none on those hosts does not load.
+//
+// A ref may be a signed or credentialed URL: Baseline.Source and the warning
+// show it without user information, query and fragment. The raw ref is only
+// used for the request.
 //
 // Without refs there is nothing to load and both results are nil. When no ref
 // loads, the baseline is nil, so url-lost is skipped, and there is one
@@ -72,9 +76,9 @@ func LoadBaseline(ctx context.Context, refs []string, origin string, aliasHosts 
 		paths, err := l.load(ctx, ref)
 		if err == nil {
 			slices.Sort(paths)
-			return &Baseline{Source: ref, Paths: slices.Compact(paths)}, nil
+			return &Baseline{Source: displayRef(ref), Paths: slices.Compact(paths)}, nil
 		}
-		failed = append(failed, (&BaselineError{Source: ref, Err: err}).Error())
+		failed = append(failed, (&BaselineError{Source: displayRef(ref), Err: err}).Error())
 	}
 	return nil, []Finding{{
 		Rule:    baselineRule,
@@ -150,14 +154,14 @@ func (l baselineLoader) load(ctx context.Context, ref string) ([]string, error) 
 		}
 		data, err := l.read(ctx, child)
 		if err != nil {
-			return nil, fmt.Errorf("sitemap %s: %w", child, err)
+			return nil, fmt.Errorf("sitemap %s: %w", displayRef(child), err)
 		}
 		d, err := parseSitemap(data)
 		if err == nil && d.XMLName.Local != "urlset" {
 			err = errors.New("a sitemap index is followed for one level only")
 		}
 		if err != nil {
-			return nil, fmt.Errorf("sitemap %s: %w", child, err)
+			return nil, fmt.Errorf("sitemap %s: %w", displayRef(child), err)
 		}
 		l.add(&found, d)
 	}
@@ -174,12 +178,12 @@ func isHTTP(ref string) bool {
 func (l baselineLoader) childRef(ref, loc string) (string, bool, error) {
 	u, err := url.Parse(loc)
 	if err != nil {
-		return "", false, fmt.Errorf("sitemap index: %w", err)
+		return "", false, fmt.Errorf("sitemap index: %w", sanitizeError(err))
 	}
 	if isHTTP(ref) {
 		base, err := url.Parse(ref)
 		if err != nil {
-			return "", false, err
+			return "", false, sanitizeError(err)
 		}
 		u = base.ResolveReference(u)
 		if !isHTTP(u.String()) || (hostKey(u) != hostKey(base) && !l.hosts[hostKey(u)]) {
@@ -193,9 +197,45 @@ func (l baselineLoader) childRef(ref, loc string) (string, bool, error) {
 	// Localize keeps the name inside the directory of the index.
 	name, err := filepath.Localize(strings.TrimPrefix(path.Clean("/"+u.Path), "/"))
 	if err != nil {
-		return "", false, fmt.Errorf("sitemap index: %q: %w", loc, err)
+		return "", false, fmt.Errorf("sitemap index: %q: %w", displayRef(loc), err)
 	}
 	return filepath.Join(filepath.Dir(ref), name), true, nil
+}
+
+// displayRef is ref as it may be logged: an http(s) URL loses its user
+// information and fragment, and its query becomes "?…". Anything else, a local
+// path included, is returned as it is.
+func displayRef(ref string) string {
+	if !isHTTP(ref) {
+		return ref
+	}
+	u, err := url.Parse(ref)
+	if err != nil {
+		scheme, _, _ := strings.Cut(ref, "://")
+		return scheme + "://…" // no part of it can be told apart from a secret
+	}
+	u.User, u.Fragment, u.RawFragment = nil, "", ""
+	if u.RawQuery != "" {
+		u.RawQuery = "…"
+	}
+	return u.String()
+}
+
+// sanitizeError removes credentials from the URLs that net/http and net/url
+// put in their errors; on their own they only mask the password.
+func sanitizeError(err error) error {
+	var e *url.Error
+	if !errors.As(err, &e) {
+		return err
+	}
+	cause := e.Err
+	switch {
+	case e.Op == "parse":
+		cause = errors.New("invalid URL") // the cause can quote any part of it
+	case strings.Contains(cause.Error(), "Location header"):
+		cause = errors.New("invalid Location header in redirect")
+	}
+	return &url.Error{Op: e.Op, URL: displayRef(e.URL), Err: cause}
 }
 
 // read returns the content of a file or of a 2xx response.
@@ -210,17 +250,21 @@ func (l baselineLoader) read(ctx context.Context, ref string) ([]byte, error) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref, nil)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeError(err)
 	}
 	res, err := l.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeError(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		return nil, fmt.Errorf("unexpected status %s", res.Status)
 	}
-	return readLimited(res.Body)
+	data, err := readLimited(res.Body)
+	if err != nil {
+		return nil, sanitizeError(err)
+	}
+	return data, nil
 }
 
 func readLimited(r io.Reader) ([]byte, error) {

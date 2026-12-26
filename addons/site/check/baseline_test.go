@@ -283,3 +283,68 @@ func TestBaselineForeignHostsOnlyFails(t *testing.T) {
 		}
 	}
 }
+
+func TestBaselineHidesCredentials(t *testing.T) {
+	bodies := map[string]string{"/sitemap.xml": urlset("https://example.com/a")}
+	s := serve(t, bodies)
+	signed := func(p string) string {
+		return strings.Replace(s.URL, "://", "://user:secret@", 1) + p + "?token=abc#frag"
+	}
+	bodies["/index.xml"] = sitemapIndex(signed("/missing.xml"))
+	bodies["/bad-index.xml"] = sitemapIndex("https://user:secret@example.com:abc/x?token=abc")
+
+	clean := func(where, text string) {
+		t.Helper()
+		for _, secret := range []string{"user", "secret", "abc", "frag"} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s shows %q: %s", where, secret, text)
+			}
+		}
+	}
+
+	ok := signed("/sitemap.xml")
+	b, _ := load(t, nil, ok)
+	if b == nil || b.Source != s.URL+"/sitemap.xml?…" {
+		t.Fatalf("baseline = %+v", b)
+	}
+
+	// The default client, a redirect to a signed URL, a bad redirect, a
+	// transport failure and an unparseable ref.
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		to := signed("/gone.xml")
+		if r.URL.Path == "/bad" {
+			to = "https://user:secret@example.com:abc/x?token=abc"
+		}
+		w.Header().Set("Location", to)
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer redirect.Close()
+	down := httptest.NewServer(nil)
+	down.Close()
+
+	for _, ref := range []string{
+		signed("/nope.xml"),
+		signed("/index.xml"),
+		signed("/bad-index.xml"),
+		redirect.URL + "/to",
+		redirect.URL + "/bad",
+		strings.Replace(down.URL, "://", "://user:secret@", 1) + "/sitemap.xml?token=abc",
+		"https://user:secret@host:abc/sitemap.xml?token=abc",
+	} {
+		b, findings := load(t, nil, ref)
+		if b != nil || len(findings) != 1 {
+			t.Errorf("baseline %+v, findings %+v", b, findings)
+			continue
+		}
+		clean("finding", findings[0].Message)
+	}
+
+	err := &check.BaselineError{Source: ok, Err: errors.New("boom")}
+	clean("BaselineError", err.Error())
+
+	local := filepath.Join(t.TempDir(), "a?b#c.json")
+	_, findings := load(t, nil, local)
+	if len(findings) != 1 || !strings.Contains(findings[0].Message, local) {
+		t.Errorf("local path changed: %+v", findings)
+	}
+}
