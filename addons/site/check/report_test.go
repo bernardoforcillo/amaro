@@ -114,3 +114,45 @@ func TestSARIFShape(t *testing.T) {
 		}
 	}
 }
+
+func TestSARIFFingerprints(t *testing.T) {
+	fingerprints := func(findings ...check.Finding) []string {
+		var b bytes.Buffer
+		if err := (check.Report{Findings: findings}).WriteSARIF(&b); err != nil {
+			t.Fatal(err)
+		}
+		var log struct {
+			Runs []struct {
+				Results []struct {
+					PartialFingerprints map[string]string `json:"partialFingerprints"`
+				} `json:"results"`
+			} `json:"runs"`
+		}
+		if err := json.Unmarshal(b.Bytes(), &log); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range log.Runs[0].Results {
+			// The only fingerprint GitHub code scanning reads.
+			out = append(out, r.PartialFingerprints["primaryLocationLineHash"])
+		}
+		return out
+	}
+	lost := func(path, message string) check.Finding {
+		return check.Finding{Rule: "url-lost", Level: "error", Path: path, Message: message}
+	}
+	got := fingerprints(lost("/a", "x"), lost("/b", "x"),
+		check.Finding{Rule: "title-missing", Level: "error", Path: "/a"}, lost("/a", "y"))
+	seen := map[string]bool{}
+	for _, f := range got {
+		if f == "" || seen[f] {
+			t.Fatalf("fingerprints are empty or repeated: %q", got)
+		}
+		seen[f] = true
+	}
+	// The same rule and path keep their alert when the rest of the report or
+	// the wording changes.
+	if again := fingerprints(lost("/b", "reworded")); again[0] != got[1] {
+		t.Errorf("fingerprint of /b = %q, then %q", got[1], again[0])
+	}
+}

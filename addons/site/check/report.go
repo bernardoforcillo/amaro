@@ -1,6 +1,8 @@
 package check
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -89,6 +91,8 @@ type sarifResult struct {
 	Level     string          `json:"level"`
 	Message   sarifMessage    `json:"message"`
 	Locations []sarifLocation `json:"locations"`
+	// Without these, results at the same file and line are one alert.
+	Fingerprints map[string]string `json:"partialFingerprints"`
 }
 
 type sarifMessage struct {
@@ -119,10 +123,20 @@ func sarifLevel(l Level) string {
 	return "warning"
 }
 
+// fingerprint identifies a finding by rule and path, not by message, which may
+// change between runs. The number tells apart findings that share both.
+func fingerprint(f Finding, seen map[string]int) string {
+	sum := sha256.Sum256([]byte(f.Rule + "\x00" + f.Path))
+	h := hex.EncodeToString(sum[:16])
+	seen[h]++
+	return fmt.Sprintf("%s:%d", h, seen[h])
+}
+
 // WriteSARIF writes the report as SARIF 2.1.0, for code scanning. It lists the
 // default rules and any other rule that has a finding. Code scanning needs a
 // file for every result, so each one points at the manifest; the URL path is
-// part of the message.
+// part of the message. Code scanning would take results on one line for one
+// alert, so each has a partial fingerprint made of its rule and path.
 func (r Report) WriteSARIF(w io.Writer) error {
 	driver := sarifDriver{Name: "amaro-site"}
 	listed := map[string]bool{}
@@ -138,6 +152,7 @@ func (r Report) WriteSARIF(w io.Writer) error {
 
 	manifest := sarifLocation{sarifPhysical{sarifArtifact{site.ManifestFile}, sarifRegion{1}}}
 	results := []sarifResult{}
+	seen := map[string]int{} // results so far with a rule and path
 	for _, f := range r.Findings {
 		add(f.Rule, f.Source, f.Level)
 		text := f.Message
@@ -149,6 +164,10 @@ func (r Report) WriteSARIF(w io.Writer) error {
 			Level:     sarifLevel(f.Level),
 			Message:   sarifMessage{text},
 			Locations: []sarifLocation{manifest},
+			Fingerprints: map[string]string{
+				// The only key code scanning reads.
+				"primaryLocationLineHash": fingerprint(f, seen),
+			},
 		})
 	}
 	return writeIndented(w, sarifLog{
