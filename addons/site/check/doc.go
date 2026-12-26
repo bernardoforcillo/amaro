@@ -8,7 +8,7 @@
 // warnings never block.
 //
 //	ID                   level  fails when
-//	url-lost             error  a baseline path is neither a static route nor redirected
+//	url-lost             error  a baseline path is no longer served or redirected
 //	redirect-chain       error  a redirect points at another redirect
 //	redirect-loop        error  redirects form a cycle or never end
 //	redirect-shadow      error  a redirect takes over an existing route
@@ -29,6 +29,10 @@
 // with ":name" or "*name" parameters depends on the request, so it is not
 // followed; a redirect from a pattern to a literal target is. An absolute URL
 // on another host ends the chain.
+//
+// A baseline path is kept when it is a static route, an alternate, a match of a
+// dynamic route or a file of the build, or when its redirects end on one of
+// those or on another host.
 //
 // The lastmod rules look at the routes that declare a lastmod and compare
 // calendar dates. The sitemap rules read sitemap.xml, and the sitemaps of the

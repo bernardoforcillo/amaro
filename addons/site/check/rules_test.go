@@ -107,7 +107,6 @@ func TestRules(t *testing.T) {
 		{"url lost", "url-lost", check.Input{Manifest: manifest(two), Baseline: &check.Baseline{Paths: []string{"/gone", "/about"}}}, []string{"/gone"}},
 		{"url lost reported once", "url-lost", check.Input{Manifest: manifest(two), Baseline: &check.Baseline{Paths: []string{"/gone", "/gone/"}}}, []string{"/gone"}},
 		{"url kept by redirect", "url-lost", check.Input{Manifest: manifest(two, redirect("/gone", "/about")), Baseline: &check.Baseline{Paths: []string{"/gone"}}}, nil},
-		{"url lost to dynamic only", "url-lost", check.Input{Manifest: manifest(private), Baseline: &check.Baseline{Paths: []string{"/u/:id"}}}, []string{"/u/:id"}},
 		{"url lost without baseline", "url-lost", check.Input{Manifest: manifest(two)}, nil},
 
 		{"chain", "redirect-chain", check.Input{Manifest: manifest(two, redirect("/a", "/b"), redirect("/b", "/about"))}, []string{"/a"}},
@@ -254,5 +253,51 @@ func TestNormalizationSharedWithServer(t *testing.T) {
 	in = check.Input{Manifest: m, Baseline: &check.Baseline{Paths: []string{"/a/"}}}
 	if got := only(in, "url-lost"); len(got) != 0 {
 		t.Errorf("ignore: baseline /a/ with route /a: %+v", got)
+	}
+}
+
+func TestUrlLostKeptPaths(t *testing.T) {
+	about := page("/about")
+	about.Alternates = []site.Alternate{{Path: "/about.md", Type: "text/markdown"}}
+	routes := []site.Route{page("/"), about, {Path: "/u/:id", File: "u.html", Kind: site.KindDynamic}}
+	build := fstest.MapFS{"files/cv.pdf": {Data: []byte("pdf")}}
+
+	tests := []struct {
+		name      string
+		old       string
+		redirects []site.Redirect
+		lost      bool
+	}{
+		{name: "a static route", old: "/about/"},
+		{name: "b alternate", old: "/about.md"},
+		{name: "c dynamic pattern", old: "/u/42"},
+		{name: "c too many segments", old: "/u/42/x", lost: true},
+		{name: "d build file", old: "/files/cv.pdf"},
+		{name: "d directory", old: "/files", lost: true},
+		{name: "d dot segments stay inside the build", old: "/../../files/cv.pdf"},
+		{name: "d missing file", old: "/files/gone.pdf", lost: true},
+		{name: "e to static", old: "/old", redirects: []site.Redirect{redirect("/old", "/about")}},
+		{name: "e to alternate", old: "/old", redirects: []site.Redirect{redirect("/old", "/about.md")}},
+		{name: "e to dynamic", old: "/old/7", redirects: []site.Redirect{redirect("/old/:id", "/u/:id")}},
+		{name: "e to file", old: "/cv", redirects: []site.Redirect{redirect("/cv", "/files/cv.pdf")}},
+		{name: "e chain", old: "/old", redirects: []site.Redirect{redirect("/old", "/older"), redirect("/older", "/about")}},
+		{name: "e other host", old: "/old", redirects: []site.Redirect{redirect("/old", "https://other.example.org/x")}},
+		{name: "redirect to missing", old: "/old", redirects: []site.Redirect{redirect("/old", "/nope")}, lost: true},
+		{name: "redirect by pattern to missing", old: "/old/7", redirects: []site.Redirect{redirect("/old/:id", "/new/:id")}, lost: true},
+		{name: "redirect chain to missing", old: "/old", redirects: []site.Redirect{redirect("/old", "/older"), redirect("/older", "/nope")}, lost: true},
+		{name: "redirect loop", old: "/old", redirects: []site.Redirect{redirect("/old", "/older"), redirect("/older", "/old")}, lost: true},
+		{name: "redirect never ends", old: "/old/x", redirects: []site.Redirect{redirect("/old/*r", "/old/y/*r")}, lost: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			in := check.Input{
+				Manifest: manifest(routes, tc.redirects...),
+				Dist:     build,
+				Baseline: &check.Baseline{Paths: []string{tc.old}},
+			}
+			if got := only(in, "url-lost"); (len(got) != 0) != tc.lost {
+				t.Errorf("%s: findings %+v, want lost = %v", tc.old, got, tc.lost)
+			}
+		})
 	}
 }
