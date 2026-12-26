@@ -146,6 +146,11 @@ func (m *Manifest) Validate() error {
 	if msg := checkOrigin(m.Origin); msg != "" {
 		add("origin", "%s", msg)
 	}
+	for i, a := range m.AliasHosts {
+		if !isBareHost(a) {
+			add(fmt.Sprintf("aliasHosts[%d]", i), "must be a bare hostname such as %q, without scheme, port, path or user, got %q", "www.example.com", a)
+		}
+	}
 	policy := m.TrailingSlash
 	switch policy {
 	case "", TrailingSlashNever, TrailingSlashAlways, TrailingSlashIgnore:
@@ -256,6 +261,21 @@ func checkOrigin(o string) string {
 		return fmt.Sprintf("must have no path, query or trailing slash, got %q", o)
 	}
 	return ""
+}
+
+// isBareHost reports whether h is a host name and nothing else, in any case
+// and with or without the trailing dot: what the server, the check and the
+// baseline loader compare a request or URL host with. An internationalized name
+// is written in its "xn--" form, as it arrives in a request.
+func isBareHost(h string) bool {
+	for _, label := range strings.Split(strings.TrimSuffix(h, "."), ".") {
+		if label == "" || strings.ContainsFunc(label, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_')
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 func checkRelFile(f string) string {

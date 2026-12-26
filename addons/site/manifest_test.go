@@ -2,6 +2,7 @@ package site
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"strings"
@@ -266,6 +267,27 @@ func TestSchemaMatchesTypes(t *testing.T) {
 		got, want := schemaProps(t, c.node), jsonTags(c.typ)
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: schema properties %v != struct tags %v", c.name, got, want)
+		}
+	}
+}
+
+func TestValidateAliasHosts(t *testing.T) {
+	validate := func(host string) error {
+		m := &Manifest{Version: 2, Origin: "https://example.com", AliasHosts: []string{"www.example.com", host}}
+		return m.Validate()
+	}
+	for _, host := range []string{"example.org", "WWW.Example.ORG", "www.example.org.", "xn--caf-dma.example", "192.0.2.1", "my_host"} {
+		if err := validate(host); err != nil {
+			t.Errorf("%q: %v", host, err)
+		}
+	}
+	for _, host := range []string{"", " ", ".", "https://www.example.org", "//www.example.org", "www.example.org:443",
+		"www.example.org/", "www.example.org/path", "user@www.example.org", "www.example.org?q", "www.example.org#f",
+		"www..example.org", ".example.org", " www.example.org", "*.example.org", "[2001:db8::1]", "caf\u00e9.example"} {
+		var invalid *ValidationError
+		if err := validate(host); !errors.As(err, &invalid) || len(invalid.Problems) != 1 ||
+			invalid.Problems[0].Field != "aliasHosts[1]" || !strings.Contains(invalid.Problems[0].Message, "bare hostname") {
+			t.Errorf("%q: err = %v", host, err)
 		}
 	}
 }

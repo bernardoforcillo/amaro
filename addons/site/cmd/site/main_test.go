@@ -55,6 +55,7 @@ func TestCLIExitCodes(t *testing.T) {
 	warnOnly := build(t, manifest(`
 		{"path":"/","file":"index.html","kind":"static","index":true,"lastmod":"2026-01-01"},
 		{"path":"/about","file":"about.html","kind":"static","index":true,"lastmod":"2026-01-01"}`, ""))
+	badAlias := build(t, manifest(routes, `,"aliasHosts":["https://www.example.com"]`))
 	noRoute := build(t, manifest(routes+`,{"path":"/x","file":"x.txt","kind":"static","index":false}`, ""))
 	noAlternate := build(t, manifest(`{"path":"/","file":"index.html","kind":"static","index":true,
 		"alternates":[{"path":"/index.md","type":"text/markdown"}]}`, ""))
@@ -89,6 +90,7 @@ func TestCLIExitCodes(t *testing.T) {
 		{"bad build date", []string{"check", clean, "--build-date", "25/12/2026"}, 2, "", "build-date"},
 		{"negative limit", []string{"check", clean, "--html-weight-limit", "-1"}, 2, "", "html-weight-limit"},
 		{"corrupt manifest", []string{"check", corrupt}, 2, "", "site-manifest.json: decode manifest"},
+		{"alias with scheme", []string{"check", badAlias}, 2, "", "aliasHosts[0]"},
 		{"no manifest", []string{"check", t.TempDir()}, 2, "", "site-manifest.json"},
 		{"unwritable output", []string{"check", clean, "--output", t.TempDir()}, 2, "", "site check:"},
 	}
@@ -131,9 +133,7 @@ func TestCLIRepeatedPrevious(t *testing.T) {
 	}))
 	defer srv.Close()
 	dir := build(t, manifest(routes, ""))
-	// Bare hosts are what the server matches; a scheme or port is tolerated.
-	alias := build(t, manifest(routes, `,"aliasHosts":["https://www.example.com:443/"]`))
-	bare := build(t, manifest(routes, `,"aliasHosts":["www.example.com"]`))
+	bare := build(t, manifest(routes, `,"aliasHosts":["WWW.Example.com"]`))
 
 	tests := []struct {
 		name string
@@ -147,7 +147,6 @@ func TestCLIRepeatedPrevious(t *testing.T) {
 		{"flags before dist", []string{"check", "--previous", srv.URL + "/gone.xml", dir}, 1, []string{"error url-lost /gone"}},
 		{"none loads", []string{"check", dir, "--previous", srv.URL + "/down", "--previous=" + srv.URL + "/down2"}, 0, []string{"warn baseline-unavailable", "/down2", "0 error(s), 1 warning(s)"}},
 		{"bare alias", []string{"check", bare, "--previous", srv.URL + "/www.xml"}, 1, []string{"error url-lost /gone"}},
-		{"alias with scheme", []string{"check", alias, "--previous", srv.URL + "/www.xml"}, 1, []string{"error url-lost /gone"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

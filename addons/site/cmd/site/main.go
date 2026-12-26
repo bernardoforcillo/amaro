@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -135,7 +134,7 @@ func checkBuild(ctx context.Context, o options) (check.Report, error) {
 	if err != nil {
 		return check.Report{}, err
 	}
-	baseline, unavailable := check.LoadBaseline(ctx, o.previous, m.Origin, hostNames(m.AliasHosts),
+	baseline, unavailable := check.LoadBaseline(ctx, o.previous, m.Origin, m.AliasHosts,
 		&http.Client{Timeout: 30 * time.Second})
 	rules := check.DefaultRules()
 	report := check.Run(check.Input{
@@ -158,21 +157,6 @@ func checkBuild(ctx context.Context, o options) (check.Report, error) {
 	// Not rules of Run, which would overwrite their rule and level.
 	report.Findings = append(report.Findings, unavailable...)
 	return report, nil
-}
-
-// hostNames strips the scheme, port and path that a manifest may give an alias
-// host, which would otherwise never match.
-func hostNames(aliases []string) []string {
-	var out []string
-	for _, a := range aliases {
-		if !strings.Contains(a, "://") {
-			a = "//" + a
-		}
-		if u, err := url.Parse(a); err == nil && u.Hostname() != "" {
-			out = append(out, u.Hostname())
-		}
-	}
-	return out
 }
 
 // writeReport writes the report where o says.
