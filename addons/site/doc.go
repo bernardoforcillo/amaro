@@ -49,6 +49,9 @@
 //	go install github.com/bernardoforcillo/amaro/addons/site/cmd/site@latest
 //	site check ./dist --previous https://example.com/site-manifest.json
 //
+// The first release has no previous one: leave --previous out, and the report
+// warns (baseline-unavailable) that url-lost was skipped.
+//
 // The command exits with 0 without errors, 1 with errors and 2 when nothing
 // could be checked. See [github.com/bernardoforcillo/amaro/addons/site/check]
 // for the rules.

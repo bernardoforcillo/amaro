@@ -252,7 +252,7 @@ Middlewares passed to `Register` do not see the redirects, 405 and health check 
 
 ### Pre-deploy SEO check: `site check`
 
-The `site check` command checks a build before it is published: lost URLs, redirect chains and loops, canonicals, the sitemap, `lastmod` dates, missing titles and descriptions, and more. Each finding links the Google Search guideline it comes from; the rules are listed in the [`check` package documentation](https://pkg.go.dev/github.com/bernardoforcillo/amaro/addons/site/check).
+The `site check` command checks a build before it is published: lost URLs, redirect chains and loops, canonicals, the sitemap, `lastmod` dates, missing titles and descriptions, and more. Each finding links its source, a Google Search guideline or, for `manifest-schema`, the manifest's JSON Schema; the findings are listed in the [`check` package documentation](https://pkg.go.dev/github.com/bernardoforcillo/amaro/addons/site/check).
 
 ```bash
 go install github.com/bernardoforcillo/amaro/addons/site/cmd/site@latest
@@ -264,7 +264,7 @@ site check <dist> [--previous REF]... [--format text|json|sarif]
 ```
 
 - `<dist>` is the build directory, with `site-manifest.json` at its root.
-- `--previous` is a file or URL of the previous release's manifest or sitemap, used to find URLs that would disappear. It may be repeated and the first that loads is used. If none loads, `url-lost` is skipped with a `baseline-unavailable` warning; without the flag it is skipped silently.
+- `--previous` is a file or URL of the previous release's manifest or sitemap, used to find URLs that would disappear. It may be repeated and the first that loads is used. If none loads, or without the flag, `url-lost` is skipped with a `baseline-unavailable` warning, which does not change the exit code.
 - `--format` is `text` (default), `json` or `sarif` (for GitHub Code Scanning). `--output` writes the report to a file.
 
 | Exit code | Meaning |

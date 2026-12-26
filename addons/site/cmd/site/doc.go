@@ -10,9 +10,8 @@
 // such as one missing the file of a route, is a build-files error.
 //
 // --previous is a file or URL of the previous release's manifest or sitemap.
-// It may be repeated; the first that loads is used. When none does, url-lost is
-// skipped with a baseline-unavailable warning, and without the flag it is
-// skipped silently.
+// It may be repeated; the first that loads is used. When none does, or without
+// the flag, url-lost is skipped with a baseline-unavailable warning.
 //
 // The report goes to standard output, or to the --output file, in which case
 // only a summary line is printed, on standard error. --build-date is the day of

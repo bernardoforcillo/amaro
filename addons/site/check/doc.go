@@ -22,6 +22,12 @@
 //	html-weight          warn   an HTML page is over the size limit
 //	manifest-schema      error  the manifest is not a valid version 2 manifest
 //
+// Two more findings are not in [DefaultRules]:
+//
+//	ID                    level  reported when
+//	build-files           error  the server would not start with the build (command only)
+//	baseline-unavailable  warn   url-lost is skipped: no previous release loaded or given
+//
 // Redirects and paths are resolved with [site.NormalizePath] and
 // [site.Manifest.ResolveRedirect], the functions the server uses.
 //

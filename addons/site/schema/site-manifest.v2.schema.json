@@ -4,15 +4,15 @@
   "title": "Amaro site manifest v2",
   "type": "object",
   "additionalProperties": false,
-  "$comment": "\"required\" lists only what Manifest.Validate rejects when missing. A build should still write generatedAt, routes and each route's index.",
-  "required": ["version", "origin"],
+  "$comment": "This is the contract for producers: at least as strict as Manifest.Validate, and it requires fields the server could do without, such as a route's index, whose absence would silently mean noindex.",
+  "required": ["version", "origin", "generatedAt", "routes"],
   "properties": {
     "$schema": { "type": "string" },
     "version": { "const": 2 },
     "origin": {
       "type": "string",
-      "pattern": "^https?://[^/]+$",
-      "description": "Canonical origin: http or https, no path, no trailing slash."
+      "pattern": "^https?://[^/?#@\\s]+$",
+      "description": "Canonical origin: http or https, no user, path, query, fragment or trailing slash."
     },
     "trailingSlash": { "enum": ["never", "always", "ignore"], "default": "never" },
     "aliasHosts": {
@@ -32,7 +32,7 @@
     "route": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "file", "kind"],
+      "required": ["path", "file", "kind", "index"],
       "properties": {
         "path": { "type": "string", "pattern": "^/" },
         "file": { "type": "string", "description": "Relative file in the build, no '..'." },
@@ -48,8 +48,9 @@
     "alternate": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["path", "type"],
       "properties": {
-        "path": { "type": "string" },
+        "path": { "type": "string", "minLength": 1 },
         "type": { "type": "string" }
       }
     },
@@ -75,6 +76,7 @@
     "script": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["type", "children"],
       "properties": {
         "type": { "type": "string" },
         "children": { "type": "string" }

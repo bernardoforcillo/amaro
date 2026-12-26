@@ -154,6 +154,14 @@ func checkBuild(ctx context.Context, o options) (check.Report, error) {
 			Source:  ruleSource(rules, "url-lost"), // these URLs would disappear
 		})
 	}
+	if len(o.previous) == 0 {
+		unavailable = []check.Finding{{
+			Rule:    "baseline-unavailable",
+			Level:   check.LevelWarn,
+			Message: "url-lost is skipped: no previous release was given (--previous)",
+			Source:  ruleSource(rules, "url-lost"),
+		}}
+	}
 	// Not rules of Run, which would overwrite their rule and level.
 	report.Findings = append(report.Findings, unavailable...)
 	return report, nil

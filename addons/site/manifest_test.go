@@ -3,10 +3,10 @@ package site
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -273,15 +273,18 @@ func TestSchemaMatchesTypes(t *testing.T) {
 	}
 }
 
-// The schema and Validate must not disagree on what is required or on what an
-// alias host looks like.
-func TestSchemaMatchesValidate(t *testing.T) {
+// The schema is the producer contract: it may be stricter than Validate, never
+// looser.
+func TestSchemaAsStrictAsValidate(t *testing.T) {
 	type object struct {
 		Required []string `json:"required"`
 	}
 	var schema struct {
 		object
 		Properties struct {
+			Origin struct {
+				Pattern string `json:"pattern"`
+			} `json:"origin"`
 			AliasHosts struct {
 				Items struct {
 					Pattern string `json:"pattern"`
@@ -293,22 +296,62 @@ func TestSchemaMatchesValidate(t *testing.T) {
 	if err := json.Unmarshal(Schema(), &schema); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{
-		"manifest": "version origin", "route": "path file kind", "redirect": "from to",
-		"alternate": "", "head": "", "script": "",
+
+	// Drop one field at a time from a full manifest: whatever Validate then
+	// rejects, the schema must require.
+	const full = `{"version":2,"origin":"https://example.com","generatedAt":"2026-12-25T10:00:00Z",
+		"routes":[{"path":"/","file":"index.html","kind":"dynamic","index":true,
+			"alternates":[{"path":"/index.md","type":"text/markdown"}],
+			"head":{"scripts":[{"type":"text/javascript","children":"1"}]}}],
+		"redirects":[{"from":"/a","to":"/"}]}`
+	for _, c := range []struct {
+		def  string // "" is the manifest itself
+		pick func(map[string]any) map[string]any
+	}{
+		{"", func(m map[string]any) map[string]any { return m }},
+		{"route", func(m map[string]any) map[string]any { return first(m, "routes") }},
+		{"alternate", func(m map[string]any) map[string]any { return first(first(m, "routes"), "alternates") }},
+		{"script", func(m map[string]any) map[string]any {
+			return first(first(m, "routes")["head"].(map[string]any), "scripts")
+		}},
+		{"redirect", func(m map[string]any) map[string]any { return first(m, "redirects") }},
 	} {
-		required := schema.Defs[name].Required
-		if name == "manifest" {
-			required = schema.Required
+		required := schema.Required
+		if c.def != "" {
+			required = schema.Defs[c.def].Required
 		}
-		if got := strings.Join(required, " "); got != want {
-			t.Errorf("%s: required = %q, want %q", name, got, want)
+		var names map[string]any
+		if err := json.Unmarshal([]byte(full), &names); err != nil {
+			t.Fatal(err)
+		}
+		for name := range c.pick(names) {
+			var m map[string]any
+			if err := json.Unmarshal([]byte(full), &m); err != nil {
+				t.Fatal(err)
+			}
+			delete(c.pick(m), name)
+			data, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Parse(data); err != nil && !slices.Contains(required, name) {
+				t.Errorf("%s: Validate requires %q, the schema does not", c.def, name)
+			}
 		}
 	}
-	minimal := `{"version":2,"origin":"https://example.com"%s}`
-	for _, extra := range []string{"", `,"routes":[{"path":"/","file":"index.html","kind":"static"}],"redirects":[{"from":"/a","to":"/"}]`} {
-		if _, err := Parse([]byte(fmt.Sprintf(minimal, extra))); err != nil {
-			t.Errorf("Validate rejects what the schema requires only: %v", err)
+
+	origin := regexp.MustCompile(schema.Properties.Origin.Pattern)
+	for _, o := range []string{
+		"https://example.com", "http://localhost:8080", "https://[::1]:8080",
+		"", "example.com", "https://", "ftp://example.com", "https://example.com/", "https://example.com/p",
+		"https://user@example.com", "https://example.com?x", "https://example.com#x",
+		"https://exa mple.com", "https://example.com\n",
+	} {
+		if origin.MatchString(o) && checkOrigin(o) != "" {
+			t.Errorf("origin %q: the schema accepts what Validate rejects", o)
+		}
+		if !origin.MatchString(o) && checkOrigin(o) == "" {
+			t.Errorf("origin %q: the schema rejects what Validate accepts", o)
 		}
 	}
 
@@ -326,6 +369,24 @@ func TestSchemaMatchesValidate(t *testing.T) {
 		if got, want := re.MatchString(host), isBareHost(host); got != want {
 			t.Errorf("%q: schema pattern matches = %v, Validate accepts = %v", host, got, want)
 		}
+	}
+}
+
+// first returns the first object of the array m[key].
+func first(m map[string]any, key string) map[string]any {
+	return m[key].([]any)[0].(map[string]any)
+}
+
+// The server refuses to start on an alternate without a path.
+func TestValidateAlternatePath(t *testing.T) {
+	m := &Manifest{Version: 2, Origin: "https://example.com", Routes: []Route{{
+		Path: "/", File: "index.html", Kind: KindStatic,
+		Alternates: []Alternate{{Path: "/index.md", Type: "text/markdown"}, {Type: "text/markdown"}},
+	}}}
+	var invalid *ValidationError
+	if err := m.Validate(); !errors.As(err, &invalid) || len(invalid.Problems) != 1 ||
+		invalid.Problems[0].Field != "routes[0].alternates[1].path" {
+		t.Errorf("err = %v", err)
 	}
 }
 

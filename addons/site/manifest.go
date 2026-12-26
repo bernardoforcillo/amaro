@@ -190,6 +190,11 @@ func (m *Manifest) Validate() error {
 		if r.Lastmod != "" && !validLastmod(r.Lastmod) {
 			add(f("lastmod"), "must be YYYY-MM-DD or RFC 3339, got %q", r.Lastmod)
 		}
+		for j, a := range r.Alternates {
+			if a.Path == "" {
+				add(f(fmt.Sprintf("alternates[%d].path", j)), "is required")
+			}
+		}
 	}
 	if m.NotFound != "" {
 		if msg := checkRelFile(m.NotFound); msg != "" {

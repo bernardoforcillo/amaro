@@ -73,7 +73,7 @@ func TestCLIExitCodes(t *testing.T) {
 		out  string // wanted in stdout
 		err  string // wanted in stderr
 	}{
-		{"clean", []string{"check", clean}, 0, "0 error(s), 0 warning(s)", ""},
+		{"clean", []string{"check", clean}, 0, "warn baseline-unavailable: url-lost is skipped", ""},
 		{"warnings pass", []string{"check", warnOnly}, 0, "warn lastmod-uniform", ""},
 		{"redirect loop", []string{"check", loop}, 1, "error redirect-loop", ""},
 		{"missing route file", []string{"check", noRoute}, 1, "error build-files", ""},
@@ -189,6 +189,23 @@ func TestCLIBuildFilesSource(t *testing.T) {
 	t.Errorf("no build-files finding:\n%s", out)
 }
 
+// Without --previous url-lost cannot run, and the report says so.
+func TestCLINoPreviousWarns(t *testing.T) {
+	code, out, errOut := exec("check", build(t, manifest(routes, "")), "--format", "json")
+	var report check.Report
+	if err := json.Unmarshal([]byte(out), &report); err != nil || code != 0 {
+		t.Fatalf("exit = %d, err = %v\n%s%s", code, err, out, errOut)
+	}
+	if len(report.Findings) != 1 {
+		t.Fatalf("want one finding:\n%s", out)
+	}
+	f := report.Findings[0]
+	if f.Rule != "baseline-unavailable" || f.Level != check.LevelWarn || f.Source == "" ||
+		!strings.Contains(f.Message, "no previous release was given") {
+		t.Errorf("finding = %+v", f)
+	}
+}
+
 func TestCLIFormats(t *testing.T) {
 	dir := build(t, manifest(`{"path":"/","file":"index.html","kind":"static","index":true,"lastmod":"2026-03-04"}`, ""))
 	args := []string{"check", dir, "--build-date", "2026-03-04", "--html-weight-limit", "1"}
@@ -202,7 +219,7 @@ func TestCLIFormats(t *testing.T) {
 	for _, f := range report.Findings {
 		rules = append(rules, f.Rule)
 	}
-	if got := strings.Join(rules, ","); got != "lastmod-build-date,html-weight" {
+	if got := strings.Join(rules, ","); got != "lastmod-build-date,html-weight,baseline-unavailable" {
 		t.Errorf("rules = %s", got)
 	}
 
@@ -222,14 +239,14 @@ func TestCLIFormats(t *testing.T) {
 	if code != 0 || out != "" {
 		t.Errorf("exit = %d, stdout = %q", code, out)
 	}
-	if !strings.Contains(errOut, "0 error(s), 2 warning(s)") || strings.Count(errOut, "\n") != 1 {
+	if !strings.Contains(errOut, "0 error(s), 3 warning(s)") || strings.Count(errOut, "\n") != 1 {
 		t.Errorf("stderr = %q, want a one-line summary", errOut)
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(data, &report); err != nil || len(report.Findings) != 2 {
+	if err := json.Unmarshal(data, &report); err != nil || len(report.Findings) != 3 {
 		t.Errorf("file: err = %v\n%s", err, data)
 	}
 }
