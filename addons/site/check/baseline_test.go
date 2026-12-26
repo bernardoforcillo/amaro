@@ -1,0 +1,250 @@
+package check_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bernardoforcillo/amaro/addons/site/check"
+)
+
+const baselineOrigin = "https://example.com"
+
+// serve answers each path with its body, and 404 for any other.
+func serve(t *testing.T, bodies map[string]string) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := bodies[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func urlset(locs ...string) string {
+	s := `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`
+	for _, l := range locs {
+		s += "<url><loc>\n  " + l + "\n</loc></url>"
+	}
+	return s + "</urlset>"
+}
+
+func sitemapIndex(locs ...string) string {
+	s := `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`
+	for _, l := range locs {
+		s += "<sitemap><loc>" + l + "</loc></sitemap>"
+	}
+	return s + "</sitemapindex>"
+}
+
+const previousManifest = `{"version":2,"origin":"https://example.com","routes":[
+	{"path":"/b","file":"b.html","kind":"static","index":true},
+	{"path":"/","file":"index.html","kind":"static","index":true},
+	{"path":"/u/:id","file":"u.html","kind":"dynamic","index":false}]}`
+
+func load(t *testing.T, client *http.Client, refs ...string) (*check.Baseline, []check.Finding) {
+	t.Helper()
+	return check.LoadBaseline(context.Background(), refs, baselineOrigin, []string{"www.example.com"}, client)
+}
+
+func loaded(t *testing.T, ref, source string, want ...string) {
+	t.Helper()
+	b, findings := load(t, nil, ref)
+	if b == nil || len(findings) != 0 {
+		t.Fatalf("%s: baseline %v, findings %+v", ref, b, findings)
+	}
+	if b.Source != source || !slices.Equal(b.Paths, want) {
+		t.Errorf("got %q %q, want %q %q", b.Source, b.Paths, source, want)
+	}
+}
+
+func TestBaselineFromManifest(t *testing.T) {
+	s := serve(t, map[string]string{"/site-manifest.json": previousManifest})
+	ref := s.URL + "/site-manifest.json"
+	loaded(t, ref, ref, "/", "/b")
+
+	file := filepath.Join(t.TempDir(), "site-manifest.json")
+	if err := os.WriteFile(file, []byte(previousManifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded(t, file, file, "/", "/b")
+}
+
+func TestBaselineFromSitemap(t *testing.T) {
+	s := serve(t, map[string]string{"/sitemap.xml": urlset(
+		"https://example.com/z",
+		"http://EXAMPLE.com:80/a%20b?x=1#top",
+		"https://example.com:443/z/",
+		"/rel#frag",
+		"https://other.example.org/no",
+		"https://example.com:8443/no",
+		"mailto:someone@example.com",
+		"https://example.com",
+	)})
+	ref := s.URL + "/sitemap.xml"
+	loaded(t, ref, ref, "/", "/a b", "/rel", "/z")
+}
+
+func TestBaselineFromSitemapIndex(t *testing.T) {
+	bodies := map[string]string{
+		"/one.xml": urlset("https://example.com/one"),
+		"/two.xml": urlset("https://example.com/two", "https://example.com/one"),
+	}
+	s := serve(t, bodies)
+	bodies["/index.xml"] = sitemapIndex(s.URL+"/one.xml", "/two.xml", "https://other.example.org/x.xml")
+	ref := s.URL + "/index.xml"
+	loaded(t, ref, ref, "/one", "/two")
+
+	// A local index names files of the same directory.
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"sitemap.xml": sitemapIndex("https://www.example.com/sub/one.xml"),
+		"sub/one.xml": urlset("https://example.com/one"),
+	} {
+		file := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(dir, "sitemap.xml")
+	loaded(t, file, file, "/one")
+
+	// A child that fails, or that is itself an index, fails the whole ref.
+	bodies["/broken.xml"] = sitemapIndex("/one.xml", "/missing.xml")
+	bodies["/nested.xml"] = sitemapIndex("/index.xml")
+	for _, name := range []string{"/broken.xml", "/nested.xml"} {
+		if b, findings := load(t, nil, s.URL+name); b != nil || len(findings) != 1 {
+			t.Errorf("%s: baseline %v, findings %+v", name, b, findings)
+		}
+	}
+}
+
+func TestBaselineFirstRefWins(t *testing.T) {
+	s := serve(t, map[string]string{
+		"/sitemap.xml": urlset("https://example.com/a"),
+		"/other.xml":   urlset("https://example.com/other"),
+	})
+	second := s.URL + "/sitemap.xml"
+	b, findings := load(t, nil, s.URL+"/site-manifest.json", second, s.URL+"/other.xml")
+	if b == nil || len(findings) != 0 {
+		t.Fatalf("baseline %v, findings %+v", b, findings)
+	}
+	if b.Source != second || !slices.Equal(b.Paths, []string{"/a"}) {
+		t.Errorf("got %+v", b)
+	}
+}
+
+func TestBaselineAliasHostNormalized(t *testing.T) {
+	s := serve(t, map[string]string{"/sitemap.xml": urlset("https://www.example.com/a/")})
+	ref := s.URL + "/sitemap.xml"
+	loaded(t, ref, ref, "/a")
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestBaselineTimeoutPerRef(t *testing.T) {
+	var deadlines []time.Duration
+	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		d, ok := r.Context().Deadline()
+		if !ok {
+			return nil, errors.New("no deadline")
+		}
+		deadlines = append(deadlines, time.Until(d))
+		return nil, errors.New("down")
+	})}
+	load(t, client, "https://example.com/1", "https://example.com/2")
+	if len(deadlines) != 2 {
+		t.Fatalf("requests = %d", len(deadlines))
+	}
+	for _, d := range deadlines {
+		if d <= 9*time.Second || d > 10*time.Second {
+			t.Errorf("deadline in %v, want 10s", d)
+		}
+	}
+}
+
+func TestBaselineUnavailableIsWarning(t *testing.T) {
+	release := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/slow":
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		case "/500":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, urlset("https://example.com/a"))
+		case "/html":
+			_, _ = io.WriteString(w, "<!DOCTYPE html><html><body>error page</body></html>")
+		case "/json":
+			_, _ = io.WriteString(w, `{"error":"not found"}`)
+		case "/old-version":
+			_, _ = io.WriteString(w, `{"version":1}`)
+		case "/truncated":
+			_, _ = io.WriteString(w, "<urlset><url><loc>https://example.com/a</loc>")
+		case "/huge":
+			_, _ = io.WriteString(w, urlset("https://example.com/a"))
+			_, _ = io.WriteString(w, strings.Repeat(" ", 50<<20))
+		}
+	}))
+	defer s.Close()
+	defer close(release)
+
+	var refs []string
+	for _, p := range []string{"/slow", "/500", "/html", "/json", "/old-version", "/truncated", "/huge", "/empty"} {
+		refs = append(refs, s.URL+p)
+	}
+	refs = append(refs, filepath.Join(t.TempDir(), "missing.json"))
+
+	b, findings := load(t, &http.Client{Timeout: time.Second}, refs...)
+	if b != nil {
+		t.Fatalf("baseline = %+v, want nil", b)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("findings = %+v, want one", findings)
+	}
+	f := findings[0]
+	if f.Rule != "baseline-unavailable" || f.Level != check.LevelWarn || f.Source == "" {
+		t.Errorf("finding = %+v", f)
+	}
+	for _, ref := range refs {
+		if !strings.Contains(f.Message, ref) {
+			t.Errorf("message does not name %s: %s", ref, f.Message)
+		}
+	}
+	if n := (check.Report{Findings: findings}).Errors(); n != 0 {
+		t.Errorf("Errors() = %d", n)
+	}
+}
+
+func TestBaselineNoRefs(t *testing.T) {
+	if b, findings := load(t, nil); b != nil || findings != nil {
+		t.Errorf("got %v %+v, want nothing", b, findings)
+	}
+}
+
+func TestBaselineError(t *testing.T) {
+	cause := errors.New("boom")
+	err := &check.BaselineError{Source: "prev.json", Err: cause}
+	if err.Error() != "prev.json: boom" || !errors.Is(err, cause) {
+		t.Errorf("got %q", err)
+	}
+}

@@ -39,6 +39,10 @@
 // calendar dates. The sitemap rules read sitemap.xml, and the sitemaps of the
 // same build listed by a sitemap index; a build without sitemap.xml passes.
 //
+// [LoadBaseline] reads the previous release for url-lost, from its manifest or
+// its sitemap. When it cannot, it returns a baseline-unavailable warning and
+// url-lost is skipped.
+//
 // The package takes a parsed manifest. A file that cannot be decoded is for
 // the caller to report: the command line tool does that itself.
 package check

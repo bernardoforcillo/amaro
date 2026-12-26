@@ -1,0 +1,286 @@
+package check
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bernardoforcillo/amaro/addons/site"
+)
+
+const (
+	baselineRule    = "baseline-unavailable"
+	baselineTimeout = 10 * time.Second // for one ref, sitemaps of its index included
+	baselineLimit   = 50 << 20         // bytes of one file or response body
+)
+
+// BaselineError is why one ref of [LoadBaseline] could not be used.
+type BaselineError struct {
+	Source string // the ref
+	Err    error
+}
+
+func (e *BaselineError) Error() string { return e.Source + ": " + e.Err.Error() }
+
+// Unwrap returns the cause.
+func (e *BaselineError) Unwrap() error { return e.Err }
+
+// LoadBaseline returns the URL paths of the previous release, read from the
+// first of refs that loads. A ref is a local file or an http(s) URL of a
+// version 2 manifest (its static routes), of a sitemap, or of a sitemap index,
+// which is followed for one level. A local index names files relative to its
+// own directory. A nil client is a default [http.Client].
+//
+// The paths are decoded, normalized without trailing slash, sorted and unique.
+// A sitemap URL on a host other than the one of origin or one of aliasHosts is
+// ignored.
+//
+// Without refs there is nothing to load and both results are nil. When no ref
+// loads, the baseline is nil, so url-lost is skipped, and there is one
+// baseline-unavailable warning. It is not a [Rule]: append it to the report of
+// [Run].
+func LoadBaseline(ctx context.Context, refs []string, origin string, aliasHosts []string, client *http.Client) (*Baseline, []Finding) {
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if client == nil {
+		client = &http.Client{}
+	}
+	l := baselineLoader{client: client, hosts: map[string]bool{}}
+	if u, err := url.Parse(origin); err == nil && u.Host != "" {
+		l.hosts[hostKey(u)] = true
+	}
+	for _, a := range aliasHosts {
+		l.hosts[hostKey(&url.URL{Host: a})] = true
+	}
+
+	var failed []string
+	for _, ref := range refs {
+		paths, err := l.load(ctx, ref)
+		if err == nil {
+			slices.Sort(paths)
+			return &Baseline{Source: ref, Paths: slices.Compact(paths)}, nil
+		}
+		failed = append(failed, (&BaselineError{Source: ref, Err: err}).Error())
+	}
+	return nil, []Finding{{
+		Rule:    baselineRule,
+		Level:   LevelWarn,
+		Message: "no previous release could be loaded, url-lost is skipped: " + strings.Join(failed, "; "),
+		Source:  sourceMoves,
+	}}
+}
+
+// hostKey is the host of u in the form used to compare hosts: lower case,
+// without a trailing dot or a default port. A URL without a scheme loses
+// either default port.
+func hostKey(u *url.URL) string {
+	name := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	switch port := u.Port(); {
+	case port == "",
+		port == "80" && u.Scheme != "https",
+		port == "443" && u.Scheme != "http":
+		return name
+	default:
+		return name + ":" + port
+	}
+}
+
+type baselineLoader struct {
+	client *http.Client
+	hosts  map[string]bool // the origin's and its aliases'
+}
+
+type sitemapEntry struct {
+	Loc string `xml:"loc"`
+}
+
+type sitemapDocument struct {
+	XMLName  xml.Name
+	URLs     []sitemapEntry `xml:"url"`
+	Sitemaps []sitemapEntry `xml:"sitemap"`
+}
+
+var errNotBaseline = errors.New("neither a site manifest nor a sitemap")
+
+func (l baselineLoader) load(ctx context.Context, ref string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, baselineTimeout)
+	defer cancel()
+
+	data, err := l.read(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if t := bytes.TrimSpace(data); len(t) > 0 && t[0] == '{' {
+		return manifestPaths(t)
+	}
+	doc, err := parseSitemap(data)
+	if err != nil {
+		return nil, err
+	}
+	if doc.XMLName.Local == "urlset" {
+		return l.sitemapPaths(nil, doc), nil
+	}
+
+	var paths []string
+	for _, s := range doc.Sitemaps {
+		child, ok, err := l.childRef(ref, strings.TrimSpace(s.Loc))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue // its URLs are on another host
+		}
+		data, err := l.read(ctx, child)
+		if err != nil {
+			return nil, fmt.Errorf("sitemap %s: %w", child, err)
+		}
+		d, err := parseSitemap(data)
+		if err == nil && d.XMLName.Local != "urlset" {
+			err = errors.New("a sitemap index is followed for one level only")
+		}
+		if err != nil {
+			return nil, fmt.Errorf("sitemap %s: %w", child, err)
+		}
+		paths = l.sitemapPaths(paths, d)
+	}
+	return paths, nil
+}
+
+func isHTTP(ref string) bool {
+	scheme, _, ok := strings.Cut(ref, "://")
+	return ok && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https"))
+}
+
+// childRef turns a <loc> of the index at ref into a ref of its own, and
+// returns false for a sitemap of another site.
+func (l baselineLoader) childRef(ref, loc string) (string, bool, error) {
+	u, err := url.Parse(loc)
+	if err != nil {
+		return "", false, fmt.Errorf("sitemap index: %w", err)
+	}
+	if isHTTP(ref) {
+		base, err := url.Parse(ref)
+		if err != nil {
+			return "", false, err
+		}
+		u = base.ResolveReference(u)
+		if !isHTTP(u.String()) || (hostKey(u) != hostKey(base) && !l.hosts[hostKey(u)]) {
+			return "", false, nil
+		}
+		return u.String(), true, nil
+	}
+	if u.Host != "" && !l.hosts[hostKey(u)] {
+		return "", false, nil
+	}
+	// Localize keeps the name inside the directory of the index.
+	name, err := filepath.Localize(strings.TrimPrefix(path.Clean("/"+u.Path), "/"))
+	if err != nil {
+		return "", false, fmt.Errorf("sitemap index: %q: %w", loc, err)
+	}
+	return filepath.Join(filepath.Dir(ref), name), true, nil
+}
+
+// read returns the content of a file or of a 2xx response.
+func (l baselineLoader) read(ctx context.Context, ref string) ([]byte, error) {
+	if !isHTTP(ref) {
+		f, err := os.Open(ref)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		return readLimited(f)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ref, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := l.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		return nil, fmt.Errorf("unexpected status %s", res.Status)
+	}
+	return readLimited(res.Body)
+}
+
+func readLimited(r io.Reader) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, baselineLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > baselineLimit {
+		return nil, fmt.Errorf("larger than %d bytes", baselineLimit)
+	}
+	return data, nil
+}
+
+// manifestPaths returns the static routes of a manifest.
+func manifestPaths(data []byte) ([]string, error) {
+	var probe struct {
+		Version json.RawMessage `json:"version"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return nil, fmt.Errorf("decode manifest: %w", err)
+	}
+	if probe.Version == nil {
+		return nil, errNotBaseline
+	}
+	m, err := site.Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for _, r := range m.Routes {
+		if r.Kind == site.KindStatic {
+			paths = append(paths, baselinePath(r.Path))
+		}
+	}
+	return paths, nil
+}
+
+func parseSitemap(data []byte) (sitemapDocument, error) {
+	var d sitemapDocument
+	if err := xml.Unmarshal(data, &d); err != nil {
+		return d, fmt.Errorf("%w: %w", errNotBaseline, err)
+	}
+	if n := d.XMLName.Local; n != "urlset" && n != "sitemapindex" {
+		return d, errNotBaseline
+	}
+	return d, nil
+}
+
+// sitemapPaths appends the paths of the URLs of d that are on this site.
+func (l baselineLoader) sitemapPaths(paths []string, d sitemapDocument) []string {
+	for _, e := range d.URLs {
+		loc := strings.TrimSpace(e.Loc)
+		u, err := url.Parse(loc)
+		if err != nil || loc == "" || u.Opaque != "" || (u.Host != "" && !l.hosts[hostKey(u)]) {
+			continue
+		}
+		// u.Path is decoded and has neither query nor fragment.
+		paths = append(paths, site.NormalizePath(u.Path, site.TrailingSlashNever))
+	}
+	return paths
+}
+
+// baselinePath normalizes a route path of a manifest. url-lost applies the
+// trailing slash policy of the new build on top.
+func baselinePath(p string) string {
+	p, _, _ = strings.Cut(p, "#")
+	return site.NormalizePath(p, site.TrailingSlashNever)
+}
