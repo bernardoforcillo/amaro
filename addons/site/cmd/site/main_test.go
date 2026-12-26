@@ -90,7 +90,7 @@ func TestCLIExitCodes(t *testing.T) {
 		{"bad build date", []string{"check", clean, "--build-date", "25/12/2026"}, 2, "", "build-date"},
 		{"negative limit", []string{"check", clean, "--html-weight-limit", "-1"}, 2, "", "html-weight-limit"},
 		{"corrupt manifest", []string{"check", corrupt}, 2, "", "site-manifest.json: decode manifest"},
-		{"alias with scheme", []string{"check", badAlias}, 2, "", "aliasHosts[0]"},
+		{"alias with scheme", []string{"check", badAlias}, 1, "error manifest-schema: aliasHosts[0]", ""},
 		{"no manifest", []string{"check", t.TempDir()}, 2, "", "site-manifest.json"},
 		{"unwritable output", []string{"check", clean, "--output", t.TempDir()}, 2, "", "site check:"},
 	}
@@ -248,5 +248,30 @@ func TestCLIFormats(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &report); err != nil || len(report.Findings) != 3 {
 		t.Errorf("file: err = %v\n%s", err, data)
+	}
+}
+
+// A manifest that parses but is invalid is a finding, not a usage error.
+func TestCLIInvalidManifestIsReported(t *testing.T) {
+	dir := build(t, manifest(routes, `,"aliasHosts":["https://a","b/c"]`))
+	code, out, errOut := exec("check", dir, "--format", "json")
+	var report check.Report
+	if err := json.Unmarshal([]byte(out), &report); err != nil || code != 1 {
+		t.Fatalf("exit = %d, err = %v\n%s%s", code, err, out, errOut)
+	}
+	if len(report.Findings) != 2 {
+		t.Fatalf("want one finding per problem:\n%s", out)
+	}
+	for _, f := range report.Findings {
+		if f.Rule != "manifest-schema" || f.Level != check.LevelError || f.Source == "" || !strings.Contains(f.Message, "aliasHosts[") {
+			t.Errorf("finding = %+v", f)
+		}
+	}
+
+	sarif := filepath.Join(t.TempDir(), "r.sarif")
+	code, _, errOut = exec("check", dir, "--format", "sarif", "--output", sarif)
+	data, err := os.ReadFile(sarif)
+	if code != 1 || err != nil || !strings.Contains(string(data), "manifest-schema") {
+		t.Errorf("sarif: exit = %d, err = %v\n%s%s", code, err, data, errOut)
 	}
 }

@@ -265,13 +265,15 @@ site check <dist> [--previous REF]... [--format text|json|sarif]
 
 - `<dist>` is the build directory, with `site-manifest.json` at its root.
 - `--previous` is a file or URL of the previous release's manifest or sitemap, used to find URLs that would disappear. It may be repeated and the first that loads is used. If none loads, or without the flag, `url-lost` is skipped with a `baseline-unavailable` warning, which does not change the exit code.
+- A URL that only a dynamic route still answers counts as lost: dynamic routes are served with `noindex`.
+- A manifest that decodes but is invalid is reported as `manifest-schema` errors (exit `1`); no other rule runs.
 - `--format` is `text` (default), `json` or `sarif` (for GitHub Code Scanning). `--output` writes the report to a file.
 
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | no errors (warnings included) |
 | `1` | at least one error |
-| `2` | nothing could be checked or reported: wrong usage, unreadable or invalid manifest, unwritable output |
+| `2` | nothing could be checked or reported: wrong usage, unreadable or unparseable manifest, unwritable output |
 
 `go run` reports any non-zero status as `1`; install the binary when a script needs to tell `1` from `2`.
 

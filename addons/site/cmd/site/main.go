@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,21 +85,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 func parseArgs(args []string) (options, error) {
 	var o options
 	var buildDate string
-	fs := flag.NewFlagSet("check", flag.ContinueOnError)
-	fs.SetOutput(io.Discard) // run prints the error and the usage
-	fs.Var(&o.previous, "previous", "manifest or sitemap of the previous release")
-	fs.StringVar(&o.format, "format", "text", "text, json or sarif")
-	fs.StringVar(&o.output, "output", "", "file for the report")
-	fs.StringVar(&buildDate, "build-date", time.Now().UTC().Format(time.DateOnly), "day of the build")
-	fs.IntVar(&o.htmlLimit, "html-weight-limit", 0, "bytes, 0 for the default")
+	flags := flag.NewFlagSet("check", flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // run prints the error and the usage
+	flags.Var(&o.previous, "previous", "manifest or sitemap of the previous release")
+	flags.StringVar(&o.format, "format", "text", "text, json or sarif")
+	flags.StringVar(&o.output, "output", "", "file for the report")
+	flags.StringVar(&buildDate, "build-date", time.Now().UTC().Format(time.DateOnly), "day of the build")
+	flags.IntVar(&o.htmlLimit, "html-weight-limit", 0, "bytes, 0 for the default")
 
 	// flag stops at the first argument that is not a flag, so take it and go on.
 	var positional []string
 	for {
-		if err := fs.Parse(args); err != nil {
+		if err := flags.Parse(args); err != nil {
 			return o, err
 		}
-		rest := fs.Args()
+		rest := flags.Args()
 		if len(rest) == 0 {
 			break
 		}
@@ -127,10 +130,16 @@ func parseArgs(args []string) (options, error) {
 	return o, nil
 }
 
-// checkBuild returns an error when the build has no usable manifest.
+// checkBuild returns an error when the build has no manifest it can read. An
+// invalid one is reported by the manifest-schema rule alone: the other rules
+// and the server need a valid manifest.
 func checkBuild(ctx context.Context, o options) (check.Report, error) {
 	dist := os.DirFS(o.dist)
 	m, err := site.Load(dist)
+	var invalid *site.ValidationError
+	if errors.As(err, &invalid) {
+		return checkInvalid(dist)
+	}
 	if err != nil {
 		return check.Report{}, err
 	}
@@ -165,6 +174,20 @@ func checkBuild(ctx context.Context, o options) (check.Report, error) {
 	// Not rules of Run, which would overwrite their rule and level.
 	report.Findings = append(report.Findings, unavailable...)
 	return report, nil
+}
+
+// checkInvalid reports a manifest that decodes but does not validate.
+func checkInvalid(dist fs.FS) (check.Report, error) {
+	data, err := fs.ReadFile(dist, site.ManifestFile)
+	if err != nil {
+		return check.Report{}, err
+	}
+	var m site.Manifest
+	if err := json.Unmarshal(data, &m); err != nil {
+		return check.Report{}, err
+	}
+	rules := slices.DeleteFunc(check.DefaultRules(), func(r check.Rule) bool { return r.ID != "manifest-schema" })
+	return check.Run(check.Input{Manifest: &m}, rules), nil
 }
 
 // ruleSource returns the Source of the rule with the given ID, or "".

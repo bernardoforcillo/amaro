@@ -17,9 +17,13 @@
 // only a summary line is printed, on standard error. --build-date is the day of
 // the build, today in UTC by default.
 //
+// A manifest that is valid JSON with known fields but breaks a rule of the
+// format is reported as manifest-schema errors, one per problem, and no other
+// rule runs.
+//
 // The exit status is 0 without errors (warnings included), 1 with at least one
 // error, and 2 when nothing could be checked or reported: wrong usage, a
-// manifest that cannot be read or is invalid, or an output that cannot be
+// manifest that cannot be read or decoded, or an output that cannot be
 // written. "go run" turns every non-zero status into 1.
 //
 // In a Dockerfile:
