@@ -28,20 +28,21 @@ const (
 	baselineLimit   = 50 << 20         // bytes of one file or response body
 )
 
-// BaselineError is why one ref of [LoadBaseline] could not be used.
-type BaselineError struct {
+// baselineError is why one ref of [LoadBaseline] could not be used.
+type baselineError struct {
 	Source string // the ref as given; Error shows it redacted
 	Err    error
 }
 
-func (e *BaselineError) Error() string { return displayRef(e.Source) + ": " + e.Err.Error() }
+func (e *baselineError) Error() string { return displayRef(e.Source) + ": " + e.Err.Error() }
 
 // Unwrap returns the cause.
-func (e *BaselineError) Unwrap() error { return e.Err }
+func (e *baselineError) Unwrap() error { return e.Err }
 
 // LoadBaseline returns the URL paths of the previous release, read from the
 // first of refs that loads. A ref is a local file or an http(s) URL of a
-// version 2 manifest (its static routes), of a sitemap, or of a sitemap index,
+// version 2 manifest (its static routes; only version, path and kind are read,
+// so a manifest of a newer or older producer still loads), of a sitemap, or of a sitemap index,
 // which is followed for one level. A local index names files relative to its
 // own directory. A nil client is a default [http.Client].
 //
@@ -84,7 +85,7 @@ func LoadBaseline(ctx context.Context, refs []string, origin string, aliasHosts 
 			slices.Sort(paths)
 			return &Baseline{Source: displayRef(ref), Paths: slices.Compact(paths)}, nil
 		}
-		failed = append(failed, (&BaselineError{Source: ref, Err: err}).Error())
+		failed = append(failed, (&baselineError{Source: ref, Err: err}).Error())
 	}
 	return nil, []Finding{{
 		Rule:    baselineRule,
@@ -325,7 +326,9 @@ func readLimited(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-// manifestPaths returns the static routes of a manifest.
+// manifestPaths returns the static routes of a manifest. It reads only what it
+// needs and does not validate: the previous release may come from a newer
+// producer or predate a stricter rule, and must not disable url-lost.
 func manifestPaths(data []byte) ([]string, error) {
 	var probe struct {
 		Version json.RawMessage `json:"version"`
@@ -336,9 +339,18 @@ func manifestPaths(data []byte) ([]string, error) {
 	if probe.Version == nil {
 		return nil, errNotBaseline
 	}
-	m, err := site.Parse(data)
-	if err != nil {
-		return nil, err
+	var m struct {
+		Version int `json:"version"`
+		Routes  []struct {
+			Path string `json:"path"`
+			Kind string `json:"kind"`
+		} `json:"routes"`
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("decode manifest: %w", err)
+	}
+	if m.Version != 2 {
+		return nil, fmt.Errorf("manifest version must be 2, got %d", m.Version)
 	}
 	var paths []string
 	for _, r := range m.Routes {

@@ -461,3 +461,19 @@ func TestBaselineRedactsEveryURLShape(t *testing.T) {
 		t.Errorf("windows path: %+v", findings)
 	}
 }
+
+// A newer producer, or a stricter Validate, must not disable url-lost.
+func TestBaselineManifestReadLeniently(t *testing.T) {
+	s := serve(t, map[string]string{
+		"/future.json": `{"version":2,"origin":"https://:443","futureField":true,"aliasHosts":["https://x"],
+			"routes":[{"path":"/a","kind":"static","canonical":"nope","extra":{"x":1}},
+				{"path":"/u/*","kind":"dynamic"}]}`,
+		"/v3.json": `{"version":3,"routes":[{"path":"/a","kind":"static"}]}`,
+	})
+	loaded(t, s.URL+"/future.json", s.URL+"/future.json", "/a")
+
+	b, findings := load(t, nil, s.URL+"/v3.json")
+	if b != nil || len(findings) != 1 || !strings.Contains(findings[0].Message, "version") {
+		t.Errorf("v3: baseline %+v, findings %+v", b, findings)
+	}
+}
