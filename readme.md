@@ -183,6 +183,143 @@ gen := openapi.NewGenerator(openapi.Info{
 // ... (see full docs for usage)
 ```
 
+### Static sites: `addons/site`
+
+`addons/site` serves a static site build described by a `site-manifest.json` (version 2) at its root. The manifest is the contract between the build and the server: every route with its file, whether it is indexable, its canonical URL, alternates and extra headers, plus the redirects the site relies on. Its JSON Schema is [`site-manifest.v2.schema.json`](addons/site/schema/site-manifest.v2.schema.json).
+
+`site.Load` reads and validates the manifest and `site.Register` serves the build on an app or a group. A missing or invalid manifest, or a build that does not match it, is an error, so a server never starts without its redirects.
+
+```go
+func ExampleRegister() {
+	build := fstest.MapFS{
+		"index.html": {Data: []byte("<!doctype html><head></head><h1>Home</h1>")},
+		"site-manifest.json": {Data: []byte(`{
+			"version": 2,
+			"origin": "https://example.com",
+			"generatedAt": "2026-12-25T10:00:00Z",
+			"routes": [{"path": "/", "file": "index.html", "kind": "static", "index": true}],
+			"redirects": [{"from": "/home", "to": "/"}]
+		}`)},
+	}
+
+	m, err := site.Load(build)
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	err = site.Register(app, m, build, site.Options{
+		HSTS:       "max-age=31536000",
+		HealthPath: "/healthz",
+		ForceHTTPS: true, // behind a proxy that sets X-Forwarded-Proto
+	})
+	if err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	for _, r := range []struct{ method, path, proto string }{
+		{http.MethodGet, "/healthz", ""},
+		{http.MethodGet, "/home?utm=x", "https"},
+		{http.MethodGet, "/", "http"},
+		{http.MethodPost, "/", "https"},
+	} {
+		req := httptest.NewRequest(r.method, r.path, nil)
+		if r.proto != "" {
+			req.Header.Set("X-Forwarded-Proto", r.proto)
+		}
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		fmt.Printf("%-4s %-11s %d %q\n", r.method, r.path, w.Code, w.Header().Get("Location"))
+	}
+	// Output:
+	// GET  /healthz    200 ""
+	// GET  /home?utm=x 301 "/?utm=x"
+	// GET  /           301 "https://example.com/"
+	// POST /           405 ""
+}
+```
+
+`Register` handles GET and HEAD (other methods get 405), redirects, trailing slash and double slash normalization, alias hosts (`aliasHosts` in the manifest), security, caching and SEO headers, and real 404s. `Options` has three fields, all off by default:
+
+| Field | Effect |
+|-------|--------|
+| `HSTS` | the `Strict-Transport-Security` value to send |
+| `HealthPath` | a path that answers `200 ok`, uncached |
+| `ForceHTTPS` | redirects to https when `X-Forwarded-Proto` is `http`; the proxy in front must set or overwrite that header |
+
+Middlewares passed to `Register` do not see the redirects, 405 and health check responses.
+
+### Pre-deploy SEO check: `site check`
+
+The `site check` command checks a build before it is published: lost URLs, redirect chains and loops, canonicals, the sitemap, `lastmod` dates, missing titles and descriptions, and more. Each finding links the Google Search guideline it comes from; the rules are listed in the [`check` package documentation](https://pkg.go.dev/github.com/bernardoforcillo/amaro/addons/site/check).
+
+```bash
+go install github.com/bernardoforcillo/amaro/addons/site/cmd/site@latest
+```
+
+```text
+site check <dist> [--previous REF]... [--format text|json|sarif]
+    [--output FILE] [--build-date YYYY-MM-DD] [--html-weight-limit BYTES]
+```
+
+- `<dist>` is the build directory, with `site-manifest.json` at its root.
+- `--previous` is a file or URL of the previous release's manifest or sitemap, used to find URLs that would disappear. It may be repeated and the first that loads is used. If none loads, `url-lost` is skipped with a `baseline-unavailable` warning; without the flag it is skipped silently.
+- `--format` is `text` (default), `json` or `sarif` (for GitHub Code Scanning). `--output` writes the report to a file.
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | no errors (warnings included) |
+| `1` | at least one error |
+| `2` | nothing could be checked or reported: wrong usage, unreadable or invalid manifest, unwritable output |
+
+`go run` reports any non-zero status as `1`; install the binary when a script needs to tell `1` from `2`.
+
+As a CI step:
+
+```yaml
+- name: Check the site
+  run: |
+    go install github.com/bernardoforcillo/amaro/addons/site/cmd/site@latest
+    site check ./dist/client --previous https://example.com/site-manifest.json
+```
+
+Or in a Dockerfile, in a module that requires Amaro:
+
+```dockerfile
+RUN go run github.com/bernardoforcillo/amaro/addons/site/cmd/site check ./dist \
+    --previous https://example.com/site-manifest.json \
+    --previous https://example.com/sitemap.xml
+```
+
+The rules are also a Go package, `addons/site/check`:
+
+```go
+func ExampleRun() {
+	m := &site.Manifest{
+		Version: 2,
+		Origin:  "https://example.com",
+		Routes:  []site.Route{{Path: "/", File: "index.html", Kind: site.KindStatic, Index: true}},
+	}
+	build := fstest.MapFS{"index.html": {Data: []byte("<title>Home</title>")}}
+
+	report := check.Run(check.Input{
+		Manifest: m,
+		Dist:     build,
+		Baseline: &check.Baseline{Source: "previous deploy", Paths: []string{"/", "/old"}},
+	}, check.DefaultRules())
+
+	for _, f := range report.Findings {
+		fmt.Println(f.Level, f.Rule, f.Path)
+	}
+	fmt.Println("errors:", report.Errors())
+	// Output:
+	// error url-lost /old
+	// error description-missing /
+	// errors: 2
+}
+```
+
 ## 📡 gRPC and ConnectRPC
 
 A [ConnectRPC](https://connectrpc.com) handler answers Connect, gRPC and gRPC-Web clients from one `http.Handler`. Mount it with any middleware the service needs:
@@ -224,6 +361,48 @@ vite.Register(app, vite.Config{
 [`examples/react`](examples/react) is a complete app: React, TanStack Router and Query calling a Connect API, a strict Content-Security-Policy in production, and one Go binary.
 
 TanStack Start's server-side rendering needs a Node server; run it separately and `Mount` a reverse proxy to it if you need SSR.
+
+### Builds with a site manifest
+
+A build that carries a `site-manifest.json` can be served as a static site instead of a single-page app. It is opt-in: load it with `vite.LoadManifest` and set `Config.Manifest`. `vite.Register` then delegates to `addons/site`, with its redirects, headers and real 404s and no `index.html` fallback; `Config.Site` holds the `site.Options`. The development proxy (`DevServer`) is unaffected, and a build without the file yields a nil manifest, which keeps the behaviour above. The middlewares passed to `Register` do not see the redirects, 405 and health check responses that `site` answers itself.
+
+```go
+func ExampleLoadManifest() {
+	build := fstest.MapFS{
+		"index.html": {Data: []byte("<!doctype html><p>home</p>")},
+		"site-manifest.json": {Data: []byte(`{
+			"version": 2,
+			"origin": "https://example.com",
+			"generatedAt": "2026-01-02T03:04:05Z",
+			"routes": [{"path": "/", "file": "index.html", "kind": "static", "index": true}],
+			"redirects": [{"from": "/home", "to": "/"}]
+		}`)},
+	}
+
+	manifest, err := vite.LoadManifest(build)
+	if err != nil {
+		fmt.Println(err) // a corrupt manifest: do not start
+		return
+	}
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	if err := vite.Register(app, vite.Config{Dist: build, Manifest: manifest}); err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	for _, path := range []string{"/", "/home", "/users/42"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html")
+		app.ServeHTTP(w, req)
+		fmt.Printf("%-9s %d %q\n", path, w.Code, w.Header().Get("Location"))
+	}
+	// Output:
+	// /         200 ""
+	// /home     301 "/"
+	// /users/42 404 ""
+}
+```
 
 ## 🔀 Migrating from buildwithgo/amaro
 

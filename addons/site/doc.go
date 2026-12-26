@@ -19,4 +19,37 @@
 // [Register] serves a build on an amaro app: [Middleware] answers redirects and
 // URL normalization, and [Handler] serves the files with their SEO, caching and
 // security headers.
+//
+// # Tutorial
+//
+// A build needs a site-manifest.json at its root. This is a minimal one, for a
+// build with a single index.html:
+//
+//	{
+//		"version": 2,
+//		"origin": "https://example.com",
+//		"generatedAt": "2026-12-25T10:00:00Z",
+//		"routes": [{"path": "/", "file": "index.html", "kind": "static", "index": true}],
+//		"redirects": [{"from": "/home", "to": "/"}]
+//	}
+//
+// Serve it by loading the manifest and registering the build, usually an
+// embed.FS narrowed with fs.Sub:
+//
+//	m, err := site.Load(build)
+//	if err != nil {
+//		log.Fatal(err) // do not start without the redirects
+//	}
+//	if err := site.Register(app, m, build, site.Options{HealthPath: "/healthz"}); err != nil {
+//		log.Fatal(err)
+//	}
+//
+// Before deploying, check the build in CI against the previous release:
+//
+//	go install github.com/bernardoforcillo/amaro/addons/site/cmd/site@latest
+//	site check ./dist --previous https://example.com/site-manifest.json
+//
+// The command exits with 0 without errors, 1 with errors and 2 when nothing
+// could be checked. See [github.com/bernardoforcillo/amaro/addons/site/check]
+// for the rules.
 package site
