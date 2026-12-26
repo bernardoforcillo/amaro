@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -50,7 +52,9 @@ func (e *BaselineError) Unwrap() error { return e.Err }
 // A ref may be a signed or credentialed URL: Baseline.Source and the warning
 // show it without user information, query and fragment. The raw ref is only
 // used for the request. Surrounding space is ignored, and a ref with "://" and
-// a scheme other than http or https is not opened as a file.
+// a scheme other than http or https is not opened as a file. A ref starting
+// with "//" or a scheme of two characters or more is a URL too; one that cannot
+// be redacted safely, a real "@" in a path included, shows as "<redacted url>".
 //
 // Without refs there is nothing to load and both results are nil. When no ref
 // loads, the baseline is nil, so url-lost is skipped, and there is one
@@ -154,16 +158,26 @@ func (l baselineLoader) load(ctx context.Context, ref string) ([]string, error) 
 			found.ignore(strings.TrimSpace(s.Loc)) // its URLs are on another host
 			continue
 		}
+		// A loc comes from the document and is never shown as it is, not even
+		// as the file name it stands for in a local index.
+		shown := redactURL(child)
+		if !isHTTP(child) {
+			shown = redactURL(strings.TrimSpace(s.Loc))
+		}
 		data, err := l.read(ctx, child)
 		if err != nil {
-			return nil, fmt.Errorf("sitemap %s: %w", displayRef(child), err)
+			var pe *fs.PathError
+			if !isHTTP(child) && errors.As(err, &pe) {
+				err = pe.Err // without the path
+			}
+			return nil, fmt.Errorf("sitemap %s: %w", shown, err)
 		}
 		d, err := parseSitemap(data)
 		if err == nil && d.XMLName.Local != "urlset" {
 			err = errors.New("a sitemap index is followed for one level only")
 		}
 		if err != nil {
-			return nil, fmt.Errorf("sitemap %s: %w", displayRef(child), err)
+			return nil, fmt.Errorf("sitemap %s: %w", shown, err)
 		}
 		l.add(&found, d)
 	}
@@ -180,7 +194,8 @@ func isHTTP(ref string) bool {
 func (l baselineLoader) childRef(ref, loc string) (string, bool, error) {
 	u, err := url.Parse(loc)
 	if err != nil {
-		return "", false, fmt.Errorf("sitemap index: %w", sanitizeError(err))
+		// The parse error quotes the loc.
+		return "", false, fmt.Errorf("sitemap index: %s: invalid URL", redactURL(loc))
 	}
 	if isHTTP(ref) {
 		base, err := url.Parse(ref)
@@ -199,39 +214,41 @@ func (l baselineLoader) childRef(ref, loc string) (string, bool, error) {
 	// Localize keeps the name inside the directory of the index.
 	name, err := filepath.Localize(strings.TrimPrefix(path.Clean("/"+u.Path), "/"))
 	if err != nil {
-		return "", false, fmt.Errorf("sitemap index: %q: %w", redactURL(u), err)
+		return "", false, fmt.Errorf("sitemap index: %s: %w", redactURL(loc), err)
 	}
 	return filepath.Join(filepath.Dir(ref), name), true, nil
 }
 
 const redactedURL = "<redacted url>"
 
-// isURL reports whether a ref is meant as a URL rather than a local path.
-func isURL(ref string) bool { return strings.Contains(ref, "://") }
+// schemePrefix needs two characters, so that a drive letter stays a path.
+var schemePrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]+:`)
 
-// displayRef is ref as it may be logged: a local path as it is, and a URL of
-// any scheme redacted, or replaced whole when its parts cannot be trusted.
+// isURL reports whether a ref is meant as a URL rather than a local path.
+func isURL(ref string) bool {
+	return strings.Contains(ref, "://") || strings.HasPrefix(ref, "//") || schemePrefix.MatchString(ref)
+}
+
+// displayRef is ref as it may be logged: a local path as it is, a URL redacted.
 func displayRef(ref string) string {
 	if !isURL(ref) {
 		return ref
 	}
-	u, err := url.Parse(ref)
-	if err != nil || u.Scheme == "" || u.Opaque != "" {
-		return redactedURL
-	}
-	return redactURL(u)
+	return redactURL(ref)
 }
 
-// redactURL formats u without user information and fragment, its query as "?…".
-func redactURL(u *url.URL) string {
-	// An unescaped "/", "?" or "#" in a password ends the host early and
-	// leaves the "@" behind it: what looks like the host is then a secret.
-	if u.User == nil && strings.Contains(u.Host, ":") && strings.Contains(u.Path+u.RawQuery+u.Fragment, "@") {
+// redactURL keeps the scheme, host and path of a URL and marks a query as
+// "?…". It gives up on the whole value when it does not parse, is opaque or has
+// an "@" outside its user information: an unescaped "/", "?" or "#" in a
+// password ends the host early, and what looks like the host or the path is
+// then a secret. A real "@" in a path is hidden with it.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Opaque != "" || strings.Contains(u.Host+u.Path+u.RawQuery+u.Fragment, "@") {
 		return redactedURL
 	}
-	v := *u
-	v.User, v.Fragment, v.RawFragment = nil, "", ""
-	if v.RawQuery != "" {
+	v := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path, RawPath: u.RawPath}
+	if u.RawQuery != "" || u.ForceQuery {
 		v.RawQuery = "…"
 	}
 	return v.String()
@@ -251,7 +268,7 @@ func sanitizeError(err error) error {
 	case strings.Contains(cause.Error(), "Location header"):
 		cause = errors.New("invalid Location header in redirect")
 	}
-	return &url.Error{Op: e.Op, URL: displayRef(e.URL), Err: cause}
+	return &url.Error{Op: e.Op, URL: redactURL(e.URL), Err: cause}
 }
 
 // read returns the content of a file or of a 2xx response.
@@ -352,7 +369,7 @@ type listedURLs struct {
 
 func (s *listedURLs) ignore(loc string) {
 	s.ignored = true
-	if u, err := url.Parse(loc); err == nil && s.host == "" && redactURL(u) != redactedURL {
+	if u, err := url.Parse(loc); err == nil && s.host == "" && redactURL(loc) != redactedURL {
 		s.host = u.Host
 	}
 }

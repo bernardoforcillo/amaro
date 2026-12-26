@@ -388,3 +388,76 @@ func TestBaselineRedactionFailsClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestBaselineRedactsEveryURLShape(t *testing.T) {
+	bodies := map[string]string{}
+	s := serve(t, bodies)
+	// No name is resolved: only the local server answers.
+	offline := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() != "127.0.0.1" {
+			return nil, errors.New("lookup " + r.URL.Hostname() + ": no such host")
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	secrets := []string{"user", "secret", "p@ss", "word", "tok", "abc"}
+	clean := func(name, ref string) string {
+		t.Helper()
+		b, findings := load(t, offline, ref)
+		if b != nil || len(findings) != 1 {
+			t.Errorf("%s: baseline %+v, findings %+v", name, b, findings)
+			return ""
+		}
+		message := findings[0].Message
+		shown := message + (&check.BaselineError{Source: ref, Err: errors.New("boom")}).Error()
+		shown = strings.ReplaceAll(shown, "site-manifest", "")
+		for _, secret := range secrets {
+			if strings.Contains(shown, secret) {
+				t.Errorf("%s: %q shown: %s", name, secret, shown)
+			}
+		}
+		return message
+	}
+
+	for _, ref := range []string{
+		"https://user:p@ss/word@host/x",
+		"https://tok/en@host/x",
+		"https:/user:secret@host/x?token=abc",
+		"https:user:secret@host/x",
+		"user:secret@host/x?token=abc",
+		"//user:secret@host/%zz?token=abc",
+	} {
+		clean(ref, ref)
+	}
+
+	for i, loc := range []string{
+		"/s%zz.xml?token=abc",
+		"//user:secret@host/%zz?token=abc",
+		"https:/user:secret@host/x?token=abc",
+		"/user:secret@host/x.xml?token=abc",
+	} {
+		p := "/index" + string(rune('0'+i)) + ".xml"
+		bodies[p] = sitemapIndex(loc)
+		clean("remote child "+loc, s.URL+p)
+		file := filepath.Join(t.TempDir(), "sitemap.xml")
+		if err := os.WriteFile(file, []byte(sitemapIndex(loc)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// The temporary directory is named after the test, not a secret.
+		b, findings := load(t, offline, file)
+		if b != nil || len(findings) != 1 {
+			t.Errorf("local child %s: baseline %+v, findings %+v", loc, b, findings)
+			continue
+		}
+		rest := strings.ReplaceAll(findings[0].Message, filepath.Dir(file), "")
+		for _, secret := range secrets {
+			if strings.Contains(rest, secret) {
+				t.Errorf("local child %s: %q shown: %s", loc, secret, rest)
+			}
+		}
+	}
+
+	const windows = `C:\dist\site-manifest.json`
+	if _, findings := load(t, offline, windows); len(findings) != 1 || !strings.Contains(findings[0].Message, windows+": open "+windows) {
+		t.Errorf("windows path: %+v", findings)
+	}
+}
