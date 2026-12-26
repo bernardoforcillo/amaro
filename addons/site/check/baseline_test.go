@@ -348,3 +348,43 @@ func TestBaselineHidesCredentials(t *testing.T) {
 		t.Errorf("local path changed: %+v", findings)
 	}
 }
+
+func TestBaselineRedactionFailsClosed(t *testing.T) {
+	bodies := map[string]string{"/sitemap.xml": urlset("https://example.com/a")}
+	s := serve(t, bodies)
+	withUser := strings.Replace(s.URL, "://", "://user:secret@", 1)
+
+	// Surrounding space does not turn a URL into a local path.
+	b, findings := load(t, nil, "  \t"+withUser+"/sitemap.xml?token=abc\n")
+	if b == nil || b.Source != s.URL+"/sitemap.xml?…" || len(findings) != 0 {
+		t.Fatalf("baseline %+v, findings %+v", b, findings)
+	}
+
+	tests := []struct{ ref, shown string }{
+		{"  " + withUser + "/nope.xml?token=abc", s.URL + "/nope.xml?…: "},
+		{"ftp://user:secret@127.0.0.1/x?token=abc#frag", "ftp://127.0.0.1/x?…: unsupported URL scheme"},
+		{"://user:secret@host/x?token=abc", "<redacted url>: "},
+		{"ht tp://user:secret@host/x?token=abc", "<redacted url>: "},
+		{"https://user:secret@host/%zz?token=abc", "<redacted url>: "},
+		{"https://user:12/secret@host/x?token=abc", "<redacted url>: "},
+		{"https://user:12#secret@host/x?token=abc", "<redacted url>: "},
+		{"file:user:secret://x?token=abc", "<redacted url>: "},
+	}
+	for _, tc := range tests {
+		b, findings := load(t, nil, tc.ref)
+		if b != nil || len(findings) != 1 {
+			t.Errorf("baseline %+v, findings %+v", b, findings)
+			continue
+		}
+		message := findings[0].Message
+		if !strings.Contains(message, tc.shown) {
+			t.Errorf("message %q lacks %q", message, tc.shown)
+		}
+		err := (&check.BaselineError{Source: tc.ref, Err: errors.New("boom")}).Error()
+		for _, secret := range []string{"user", "secret", "abc", "frag", "%E2"} {
+			if strings.Contains(message, secret) || strings.Contains(err, secret) {
+				t.Errorf("%q shown: %s / %s", secret, message, err)
+			}
+		}
+	}
+}

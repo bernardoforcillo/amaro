@@ -28,7 +28,7 @@ const (
 
 // BaselineError is why one ref of [LoadBaseline] could not be used.
 type BaselineError struct {
-	Source string // the ref, without credentials
+	Source string // the ref as given; Error shows it redacted
 	Err    error
 }
 
@@ -49,7 +49,8 @@ func (e *BaselineError) Unwrap() error { return e.Err }
 //
 // A ref may be a signed or credentialed URL: Baseline.Source and the warning
 // show it without user information, query and fragment. The raw ref is only
-// used for the request.
+// used for the request. Surrounding space is ignored, and a ref with "://" and
+// a scheme other than http or https is not opened as a file.
 //
 // Without refs there is nothing to load and both results are nil. When no ref
 // loads, the baseline is nil, so url-lost is skipped, and there is one
@@ -73,12 +74,13 @@ func LoadBaseline(ctx context.Context, refs []string, origin string, aliasHosts 
 
 	var failed []string
 	for _, ref := range refs {
+		ref = strings.TrimSpace(ref)
 		paths, err := l.load(ctx, ref)
 		if err == nil {
 			slices.Sort(paths)
 			return &Baseline{Source: displayRef(ref), Paths: slices.Compact(paths)}, nil
 		}
-		failed = append(failed, (&BaselineError{Source: displayRef(ref), Err: err}).Error())
+		failed = append(failed, (&BaselineError{Source: ref, Err: err}).Error())
 	}
 	return nil, []Finding{{
 		Rule:    baselineRule,
@@ -197,28 +199,42 @@ func (l baselineLoader) childRef(ref, loc string) (string, bool, error) {
 	// Localize keeps the name inside the directory of the index.
 	name, err := filepath.Localize(strings.TrimPrefix(path.Clean("/"+u.Path), "/"))
 	if err != nil {
-		return "", false, fmt.Errorf("sitemap index: %q: %w", displayRef(loc), err)
+		return "", false, fmt.Errorf("sitemap index: %q: %w", redactURL(u), err)
 	}
 	return filepath.Join(filepath.Dir(ref), name), true, nil
 }
 
-// displayRef is ref as it may be logged: an http(s) URL loses its user
-// information and fragment, and its query becomes "?…". Anything else, a local
-// path included, is returned as it is.
+const redactedURL = "<redacted url>"
+
+// isURL reports whether a ref is meant as a URL rather than a local path.
+func isURL(ref string) bool { return strings.Contains(ref, "://") }
+
+// displayRef is ref as it may be logged: a local path as it is, and a URL of
+// any scheme redacted, or replaced whole when its parts cannot be trusted.
 func displayRef(ref string) string {
-	if !isHTTP(ref) {
+	if !isURL(ref) {
 		return ref
 	}
 	u, err := url.Parse(ref)
-	if err != nil {
-		scheme, _, _ := strings.Cut(ref, "://")
-		return scheme + "://…" // no part of it can be told apart from a secret
+	if err != nil || u.Scheme == "" || u.Opaque != "" {
+		return redactedURL
 	}
-	u.User, u.Fragment, u.RawFragment = nil, "", ""
-	if u.RawQuery != "" {
-		u.RawQuery = "…"
+	return redactURL(u)
+}
+
+// redactURL formats u without user information and fragment, its query as "?…".
+func redactURL(u *url.URL) string {
+	// An unescaped "/", "?" or "#" in a password ends the host early and
+	// leaves the "@" behind it: what looks like the host is then a secret.
+	if u.User == nil && strings.Contains(u.Host, ":") && strings.Contains(u.Path+u.RawQuery+u.Fragment, "@") {
+		return redactedURL
 	}
-	return u.String()
+	v := *u
+	v.User, v.Fragment, v.RawFragment = nil, "", ""
+	if v.RawQuery != "" {
+		v.RawQuery = "…"
+	}
+	return v.String()
 }
 
 // sanitizeError removes credentials from the URLs that net/http and net/url
@@ -240,7 +256,21 @@ func sanitizeError(err error) error {
 
 // read returns the content of a file or of a 2xx response.
 func (l baselineLoader) read(ctx context.Context, ref string) ([]byte, error) {
+	data, err := l.fetch(ctx, ref)
+	if err != nil && displayRef(ref) == redactedURL {
+		// The cause may name what was taken for a host, part of a password.
+		return nil, errors.New("cannot load this URL")
+	}
+	return data, err
+}
+
+// fetch is read before the causes of untrusted URLs are dropped.
+func (l baselineLoader) fetch(ctx context.Context, ref string) ([]byte, error) {
 	if !isHTTP(ref) {
+		if isURL(ref) {
+			// Opening it would put the whole ref in the error.
+			return nil, errors.New("unsupported URL scheme")
+		}
 		f, err := os.Open(ref)
 		if err != nil {
 			return nil, err
@@ -322,7 +352,7 @@ type listedURLs struct {
 
 func (s *listedURLs) ignore(loc string) {
 	s.ignored = true
-	if u, err := url.Parse(loc); err == nil && s.host == "" {
+	if u, err := url.Parse(loc); err == nil && s.host == "" && redactURL(u) != redactedURL {
 		s.host = u.Host
 	}
 }
