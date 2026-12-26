@@ -181,6 +181,13 @@ func (m *Manifest) Validate() error {
 		default:
 			add(f("kind"), "must be static or dynamic, got %q", r.Kind)
 		}
+		// The matcher ignores a trailing slash, which "always" puts after *name too.
+		if _, ok := patternParams(trimSlash(r.Path)); r.Kind == KindDynamic && !ok {
+			add(f("path"), "invalid pattern %q: parameters need a name and *name must be the last segment", r.Path)
+		}
+		if c := r.Canonical; c != "" && (!strings.HasPrefix(c, "/") || NormalizePath(c, policy) != c) {
+			add(f("canonical"), "must be a normalized route path, got %q", c)
+		}
 		if r.Head != nil && r.Kind != KindDynamic {
 			add(f("head"), "is only allowed on dynamic routes")
 		}
@@ -259,7 +266,7 @@ func checkOrigin(o string) string {
 		return "is required"
 	}
 	u, err := url.Parse(o)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
 		return fmt.Sprintf("must be an absolute http or https URL, got %q", o)
 	}
 	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil || strings.HasSuffix(o, "/") {

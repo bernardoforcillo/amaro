@@ -242,3 +242,46 @@ func TestMiddlewarePanicsOnInvalidOrigin(t *testing.T) {
 		})
 	}
 }
+
+func TestIgnoreRedirectsEitherSlash(t *testing.T) {
+	m := mwManifest()
+	m.TrailingSlash = TrailingSlashIgnore
+	m.Redirects = []Redirect{
+		{From: "/old", To: "/new"},
+		{From: "/slashed/", To: "/new"},
+		{From: "/blog/:slug/", To: "/b/:slug"},
+		{From: "/add", To: "/add/"},
+		{From: "/drop/", To: "/drop"},
+		{From: "/p/:id", To: "/p/:id/"},
+		{From: "/own", To: "https://example.com/own/"},
+	}
+	for target, want := range map[string]string{
+		"/old": "/new", "/old/": "/new", "/slashed": "/new", "/slashed/": "/new",
+		"/blog/x": "/b/x", "/add": "/add/", "/drop/": "/drop", "/p/1": "/p/1/",
+		"/own": "https://example.com/own/",
+		// The target of a redirect that only changes the slash is served.
+		"/add/": "", "/drop": "", "/p/1/": "", "/own/": "",
+	} {
+		rec, reached := serve(t, m, Options{}, "GET", target, nil)
+		if want == "" {
+			if !reached {
+				t.Errorf("%s: %d %q, want it served", target, rec.Code, rec.Header().Get("Location"))
+			}
+			continue
+		}
+		if rec.Code != 301 || rec.Header().Get("Location") != want {
+			t.Errorf("%s = %d %q, want 301 %q", target, rec.Code, rec.Header().Get("Location"), want)
+		}
+	}
+}
+
+func TestMiddlewarePanicsOnOriginWithoutHostname(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("no panic")
+		}
+	}()
+	m := mwManifest()
+	m.Origin = "https://:443"
+	Middleware(m, Options{})
+}

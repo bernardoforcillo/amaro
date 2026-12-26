@@ -242,7 +242,7 @@ func TestSchemaMatchesTypes(t *testing.T) {
 	if err := json.Unmarshal(Schema(), &root); err != nil {
 		t.Fatalf("schema is not valid JSON: %v", err)
 	}
-	if root["$id"] != "https://github.com/bernardoforcillo/amaro/addons/site/schema/site-manifest.v2.schema.json" {
+	if root["$id"] != "https://raw.githubusercontent.com/bernardoforcillo/amaro/main/addons/site/schema/site-manifest.v2.schema.json" {
 		t.Errorf("$id = %v", root["$id"])
 	}
 	if root["additionalProperties"] != false {
@@ -340,12 +340,28 @@ func TestSchemaAsStrictAsValidate(t *testing.T) {
 		}
 	}
 
+	// Required of producers although the server could do without them.
+	for def, names := range map[string][]string{
+		"": {"generatedAt"}, "route": {"index"}, "alternate": {"type"}, "script": {"type", "children"},
+	} {
+		required := schema.Required
+		if def != "" {
+			required = schema.Defs[def].Required
+		}
+		for _, name := range names {
+			if !slices.Contains(required, name) {
+				t.Errorf("%s: the schema must require %q", def, name)
+			}
+		}
+	}
+
 	origin := regexp.MustCompile(schema.Properties.Origin.Pattern)
 	for _, o := range []string{
 		"https://example.com", "http://localhost:8080", "https://[::1]:8080",
 		"", "example.com", "https://", "ftp://example.com", "https://example.com/", "https://example.com/p",
 		"https://user@example.com", "https://example.com?x", "https://example.com#x",
 		"https://exa mple.com", "https://example.com\n",
+		"https://:443", "https://:", "https://[]:80", "https://[::1]",
 	} {
 		if origin.MatchString(o) && checkOrigin(o) != "" {
 			t.Errorf("origin %q: the schema accepts what Validate rejects", o)
@@ -409,4 +425,46 @@ func TestValidateAliasHosts(t *testing.T) {
 			t.Errorf("%q: err = %v", host, err)
 		}
 	}
+}
+
+func TestValidateOriginDynamicPatternsAndCanonical(t *testing.T) {
+	check := func(name string, m *Manifest, field string) {
+		t.Helper()
+		err := m.Validate()
+		if field == "" {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			return
+		}
+		var invalid *ValidationError
+		if !errors.As(err, &invalid) || len(invalid.Problems) != 1 || invalid.Problems[0].Field != field {
+			t.Errorf("%s: err = %v, want one problem on %s", name, err, field)
+		}
+	}
+	with := func(policy string, r Route) *Manifest {
+		return &Manifest{Version: 2, Origin: "https://example.com", TrailingSlash: policy, Routes: []Route{r}}
+	}
+	for _, o := range []string{"https://:443", "https://:"} {
+		check(o, &Manifest{Version: 2, Origin: o}, "origin")
+	}
+
+	dynamic := func(p string) Route { return Route{Path: p, File: "u.html", Kind: KindDynamic} }
+	for _, p := range []string{"/u/*", "/u/:", "/u/*x/y", "/*x/:id"} {
+		check(p, with("", dynamic(p)), "routes[0].path")
+	}
+	for _, p := range []string{"/u/:id", "/u/*rest", "/a*b"} {
+		check(p, with("", dynamic(p)), "")
+	}
+	// "always" adds the slash after *name too, and the matcher ignores it.
+	check("always", with(TrailingSlashAlways, dynamic("/u/*rest/")), "")
+	check("always bare", with(TrailingSlashAlways, dynamic("/u/*rest")), "routes[0].path")
+	check("always bad", with(TrailingSlashAlways, dynamic("/u/*/")), "routes[0].path")
+
+	static := func(c string) Route { return Route{Path: "/a", File: "a.html", Kind: KindStatic, Canonical: c} }
+	for _, c := range []string{"https://example.com/a", "a", "//a", "/a/", "/a//b"} {
+		check(c, with("", static(c)), "routes[0].canonical")
+	}
+	check("canonical", with("", static("/b")), "")
+	check("canonical always", with(TrailingSlashAlways, Route{Path: "/a/", File: "a.html", Kind: KindStatic, Canonical: "/b/"}), "")
 }

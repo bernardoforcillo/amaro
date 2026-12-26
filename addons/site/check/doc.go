@@ -36,14 +36,18 @@
 // followed; a redirect from a pattern to a literal target is. An absolute URL
 // on another host ends the chain.
 //
-// url-lost keeps a baseline path that is a static route, an alternate, a match
-// of a dynamic route or a file the server serves by name (see
-// [site.Manifest.PublicFiles]), or whose redirects end on one of those. A
-// redirect to another host also keeps it: an external 301 is a deliberate move.
+// url-lost keeps a baseline path that is a static route, an alternate or a file
+// the server serves by name (see [site.Manifest.PublicFiles]), or whose
+// redirects end on one of those. A redirect to another host also keeps it: an
+// external 301 is a deliberate move. A path that only a dynamic route answers,
+// directly or after redirects, is lost: dynamic routes are served with noindex.
 //
 // The lastmod rules look at the routes that declare a lastmod and compare
 // calendar dates. The sitemap rules read sitemap.xml, and the sitemaps of the
 // same build listed by a sitemap index; a build without sitemap.xml passes.
+//
+// [LoadBaseline] returns nothing without refs: the "no previous release was
+// given" warning is added by the command line tool.
 //
 // [LoadBaseline] reads the previous release for url-lost, from its manifest or
 // its sitemap. When it cannot, it returns a baseline-unavailable warning and

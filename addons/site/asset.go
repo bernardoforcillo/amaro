@@ -97,7 +97,8 @@ func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 			return nil, err
 		}
 		a = copyOf(a)
-		a.noindex = !r.Index || r.Kind == KindDynamic
+		noindex := !r.Index || r.Kind == KindDynamic
+		a.noindex = noindex
 		if len(r.Headers) > 0 {
 			a.headers = make(map[string]string, len(r.Headers))
 			for k, v := range r.Headers {
@@ -120,7 +121,8 @@ func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 				return nil, err
 			}
 			b = copyOf(b)
-			b.link = "<" + m.Origin + canonical + `>; rel="canonical"`
+			b.noindex = noindex // another representation of the same page
+			b.link = "<" + escapeURI(m.Origin, ":/[]") + escapeURI(canonical, ":/@") + `>; rel="canonical"`
 			index[NormalizePath(alt.Path, policy)] = b
 		}
 	}
@@ -136,11 +138,32 @@ func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 	return index, nil
 }
 
+// escapeURI percent-encodes, as UTF-8 bytes, what a URI may not carry
+// (RFC 3986): everything but unreserved characters, sub-delimiters, the
+// characters of extra and existing "%XX" escapes.
+func escapeURI(s, extra string) string {
+	const keep = "-._~!$&'()*+,;="
+	isHex := func(c byte) bool { return strings.IndexByte("0123456789abcdefABCDEF", c) >= 0 }
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			strings.IndexByte(keep, c) >= 0, strings.IndexByte(extra, c) >= 0,
+			c == '%' && i+2 < len(s) && isHex(s[i+1]) && isHex(s[i+2]):
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
 // PublicFiles returns, keyed by URL path, the files of a build that [Handler]
 // serves by their own name. names are slash-separated file names inside the
 // build. Files that back a route or an alternate (dynamic shells included) are
 // served at that path only, and pre-compressed .br/.gz siblings never on their
-// own; a path taken by a route or an alternate is not given to a file. The
+// own (a .br or .gz file without its uncompressed file is an ordinary one); a path taken by a route or an alternate is not given to a file. The
 // server and the check command both call it, so they cannot disagree.
 func (m *Manifest) PublicFiles(names []string) map[string]string {
 	policy := m.TrailingSlash
@@ -157,9 +180,13 @@ func (m *Manifest) PublicFiles(names []string) map[string]string {
 		}
 	}
 
+	present := make(map[string]bool, len(names))
+	for _, name := range names {
+		present[name] = true
+	}
 	public := map[string]string{}
 	for _, name := range slices.Sorted(slices.Values(names)) {
-		if backing[name] || isSidecar(name) {
+		if backing[name] || isSidecar(name, present) {
 			continue
 		}
 		key := NormalizePath("/"+name, policy)
@@ -170,8 +197,15 @@ func (m *Manifest) PublicFiles(names []string) map[string]string {
 	return public
 }
 
-func isSidecar(name string) bool {
-	return strings.HasSuffix(name, ".br") || strings.HasSuffix(name, ".gz")
+// isSidecar reports whether name is the pre-compressed copy of a file that is
+// also in the build.
+func isSidecar(name string, present map[string]bool) bool {
+	for _, ext := range []string{".br", ".gz"} {
+		if base, ok := strings.CutSuffix(name, ext); ok && present[base] {
+			return true
+		}
+	}
+	return false
 }
 
 func loadAsset(fsys fs.FS, files map[string]fs.DirEntry, name string, fallback time.Time) (*asset, error) {
@@ -243,6 +277,7 @@ var contentTypes = map[string]string{
 	".avif":        "image/avif",
 	".css":         "text/css; charset=utf-8",
 	".gif":         "image/gif",
+	".gz":          "application/gzip",
 	".html":        "text/html; charset=utf-8",
 	".ico":         "image/x-icon",
 	".jpeg":        "image/jpeg",

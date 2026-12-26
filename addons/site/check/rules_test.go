@@ -197,7 +197,7 @@ func TestDefaultRulesTable(t *testing.T) {
 		{"title-missing", "error", g + "appearance/title-link"},
 		{"description-missing", "error", g + "appearance/snippet"},
 		{"html-weight", "warn", g + "crawling-indexing/googlebot"},
-		{"manifest-schema", "error", "https://github.com/bernardoforcillo/amaro/addons/site/schema/site-manifest.v2.schema.json"},
+		{"manifest-schema", "error", "https://raw.githubusercontent.com/bernardoforcillo/amaro/main/addons/site/schema/site-manifest.v2.schema.json"},
 	}
 	rules := check.DefaultRules()
 	if len(rules) != len(want) {
@@ -274,7 +274,7 @@ func TestUrlLostKeptPaths(t *testing.T) {
 	}{
 		{name: "a static route", old: "/about/"},
 		{name: "b alternate", old: "/about.md"},
-		{name: "c dynamic pattern", old: "/u/42"},
+		{name: "c dynamic pattern", old: "/u/42", lost: true},
 		{name: "c too many segments", old: "/u/42/x", lost: true},
 		{name: "d build file", old: "/files/cv.pdf"},
 		{name: "d directory", old: "/files", lost: true},
@@ -288,7 +288,7 @@ func TestUrlLostKeptPaths(t *testing.T) {
 		{name: "e to route file", old: "/old", redirects: []site.Redirect{redirect("/old", "https://example.com/about.html")}, lost: true},
 		{name: "e to static", old: "/old", redirects: []site.Redirect{redirect("/old", "/about")}},
 		{name: "e to alternate", old: "/old", redirects: []site.Redirect{redirect("/old", "/about.md")}},
-		{name: "e to dynamic", old: "/old/7", redirects: []site.Redirect{redirect("/old/:id", "/u/:id")}},
+		{name: "e to dynamic", old: "/old/7", redirects: []site.Redirect{redirect("/old/:id", "/u/:id")}, lost: true},
 		{name: "e to file", old: "/cv", redirects: []site.Redirect{redirect("/cv", "/files/cv.pdf")}},
 		{name: "e chain", old: "/old", redirects: []site.Redirect{redirect("/old", "/older"), redirect("/older", "/about")}},
 		{name: "e other host", old: "/old", redirects: []site.Redirect{redirect("/old", "https://other.example.org/x")}},
@@ -309,5 +309,74 @@ func TestUrlLostKeptPaths(t *testing.T) {
 				t.Errorf("%s: findings %+v, want lost = %v", tc.old, got, tc.lost)
 			}
 		})
+	}
+}
+
+func TestUrlLostDynamicOnly(t *testing.T) {
+	m := manifest([]site.Route{page("/"), {Path: "/*path", File: "app.html", Kind: site.KindDynamic}},
+		redirect("/moved", "/nowhere"), redirect("/kept", "/"))
+	in := check.Input{Manifest: m, Baseline: &check.Baseline{Source: "prev", Paths: []string{"/about", "/moved", "/kept", "/"}}}
+	got := only(in, "url-lost")
+	if !slices.Equal(paths(got), []string{"/about", "/moved"}) {
+		t.Fatalf("lost = %+v, want /about and /moved", got)
+	}
+	for _, f := range got {
+		for _, want := range []string{`dynamic route "/*path"`, "noindex"} {
+			if !strings.Contains(f.Message, want) {
+				t.Errorf("%s: message %q lacks %q", f.Path, f.Message, want)
+			}
+		}
+	}
+}
+
+func TestIgnoreRedirectsEitherSlash(t *testing.T) {
+	ignore := func(routes []site.Route, rs ...site.Redirect) *site.Manifest {
+		m := manifest(routes, rs...)
+		m.TrailingSlash = "ignore"
+		return m
+	}
+	two := []site.Route{page("/"), page("/new")}
+	for _, from := range []string{"/old", "/old/"} {
+		for _, old := range []string{"/old", "/old/"} {
+			in := check.Input{Manifest: ignore(two, redirect(from, "/new")), Baseline: &check.Baseline{Paths: []string{old}}}
+			if got := only(in, "url-lost"); len(got) != 0 {
+				t.Errorf("from %s, baseline %s: %+v", from, old, got)
+			}
+		}
+	}
+
+	loop := check.Input{Manifest: ignore(two, redirect("/a", "/b/"), redirect("/b", "/a/"))}
+	if got := only(loop, "redirect-loop"); len(got) != 1 {
+		t.Errorf("loop = %+v, want one", got)
+	}
+	if got := only(loop, "redirect-chain"); len(got) != 0 {
+		t.Errorf("a loop is not a chain: %+v", got)
+	}
+
+	// Adding the slash is one hop, not a loop.
+	slash := check.Input{Manifest: ignore([]site.Route{page("/a/")}, redirect("/a", "/a/"))}
+	for _, rule := range []string{"redirect-loop", "redirect-chain", "redirect-shadow"} {
+		if got := only(slash, rule); len(got) != 0 {
+			t.Errorf("%s = %+v", rule, got)
+		}
+	}
+}
+
+func TestSitemapNoindexAlternate(t *testing.T) {
+	private := hidden("/private")
+	private.Alternates = []site.Alternate{{Path: "/private.md", Type: "text/markdown"}}
+	in := check.Input{Manifest: manifest([]site.Route{private}), Dist: fstest.MapFS{
+		"sitemap.xml": {Data: []byte("<urlset><url><loc>https://example.com/private.md</loc></url></urlset>")},
+	}}
+	if got := paths(only(in, "sitemap-noindex")); !slices.Equal(got, []string{"/private.md"}) {
+		t.Errorf("paths = %q", got)
+	}
+}
+
+func TestShadowDynamicAcrossSlash(t *testing.T) {
+	m := manifest([]site.Route{{Path: "/u/*rest/", File: "u.html", Kind: site.KindDynamic}}, redirect("/u/*rest", "/"))
+	m.TrailingSlash = "always"
+	if got := only(check.Input{Manifest: m}, "redirect-shadow"); len(got) != 1 {
+		t.Errorf("findings = %+v, want one", got)
 	}
 }

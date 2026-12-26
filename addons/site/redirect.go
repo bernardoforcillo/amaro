@@ -2,6 +2,7 @@ package site
 
 import (
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -90,10 +91,31 @@ func (m *Manifest) redirectTable() *redirectTable {
 // which status (301 unless the manifest says 308). The target is either an
 // absolute URL or a rooted, path-escaped route path normalized with the
 // manifest's trailing slash policy, followed by any query and fragment that the
-// manifest's "to" carries. The table is built on first use and the manifest's Redirects
+// manifest's "to" carries.
+//
+// Under "ignore" a "from" matches the path with or without its trailing slash,
+// an exact match of the path first. A redirect found through the other form is
+// not applied when it would lead back to path, the slash aside, so that
+// "/a" -> "/a/" stays a single hop. The table is built on first use and the manifest's Redirects
 // must not change afterwards. It is safe for concurrent use. The server and
 // the check command both call it, so they cannot disagree.
 func (m *Manifest) ResolveRedirect(path string) (to string, status int, ok bool) {
+	to, status, ok = m.resolve(path)
+	if ok || m.TrailingSlash != TrailingSlashIgnore || path == "/" {
+		return to, status, ok
+	}
+	other, had := strings.CutSuffix(path, "/")
+	if !had {
+		other = path + "/"
+	}
+	if to, status, ok = m.resolve(other); !ok || m.leadsTo(to, path) {
+		return "", 0, false
+	}
+	return to, status, true
+}
+
+// resolve is ResolveRedirect for exactly this path.
+func (m *Manifest) resolve(path string) (to string, status int, ok bool) {
 	to, status, ok = m.redirectTable().lookup(path)
 	if !ok {
 		return "", 0, false
@@ -106,4 +128,21 @@ func (m *Manifest) ResolveRedirect(path string) (to string, status int, ok bool)
 		to = NormalizePath(p, m.TrailingSlash) + suffix
 	}
 	return to, status, true
+}
+
+// leadsTo reports whether the redirect target to is path on this site, a
+// trailing slash aside.
+func (m *Manifest) leadsTo(to, path string) bool {
+	u, err := url.Parse(to)
+	if err != nil {
+		return false
+	}
+	if u.Host != "" {
+		own := func(h string) bool { return hostName(h) == hostName(u.Host) }
+		origin, err := url.Parse(m.Origin)
+		if (err != nil || !own(origin.Host)) && !slices.ContainsFunc(m.AliasHosts, own) {
+			return false
+		}
+	}
+	return trimSlash(NormalizePath(u.Path, TrailingSlashNever)) == trimSlash(NormalizePath(path, TrailingSlashNever))
 }

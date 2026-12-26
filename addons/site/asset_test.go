@@ -166,3 +166,64 @@ func TestIndexCleansRouteFile(t *testing.T) {
 		t.Error("route file must not also be keyed by name")
 	}
 }
+
+func TestAlternateOfNoindexRouteIsNoindex(t *testing.T) {
+	m := siteManifest()
+	m.Routes[1].Index = false
+	fsys := siteFS()
+	etag := get(t, m, fsys, "GET", "/p.md", nil).Header().Get("ETag")
+	for _, c := range []struct {
+		method string
+		hdr    map[string]string
+		code   int
+	}{
+		{"GET", nil, 200},
+		{"HEAD", nil, 200},
+		{"GET", map[string]string{"If-None-Match": etag}, 304},
+		{"GET", map[string]string{"Range": "bytes=0-3"}, 206},
+	} {
+		rec := get(t, m, fsys, c.method, "/p.md", c.hdr)
+		if rec.Code != c.code {
+			t.Errorf("%s %v = %d, want %d", c.method, c.hdr, rec.Code, c.code)
+		}
+		wantHeader(t, rec, "X-Robots-Tag", "noindex")
+		wantHeader(t, rec, "Link", `<https://example.com/p>; rel="canonical"`)
+	}
+}
+
+func TestLoneCompressedFilesAreServed(t *testing.T) {
+	m, fsys := siteManifest(), siteFS()
+	fsys["dl/archive.tar.gz"] = &fstest.MapFile{Data: []byte("tar-gz")}
+	fsys["sitemap.xml.gz"] = &fstest.MapFile{Data: []byte("xml-gz")}
+	fsys["lone.br"] = &fstest.MapFile{Data: []byte("br")}
+	for path, want := range map[string][2]string{
+		"/dl/archive.tar.gz": {"application/gzip", "tar-gz"},
+		"/sitemap.xml.gz":    {"application/gzip", "xml-gz"},
+		"/lone.br":           {"application/octet-stream", "br"},
+	} {
+		rec := get(t, m, fsys, "GET", path, map[string]string{"Accept-Encoding": "br, gzip"})
+		if rec.Code != 200 || rec.Body.String() != want[1] {
+			t.Errorf("%s = %d %q", path, rec.Code, rec.Body)
+			continue
+		}
+		wantHeader(t, rec, "Content-Type", want[0])
+		if got := rec.Header().Get("Content-Encoding"); got != "" {
+			t.Errorf("%s: Content-Encoding = %q", path, got)
+		}
+	}
+}
+
+func TestLinkHeaderIsPercentEncoded(t *testing.T) {
+	for canonical, want := range map[string]string{
+		"/caf\u00e9":      "/caf%C3%A9",
+		"/a b>c":          "/a%20b%3Ec",
+		"/kept%20;a=1,b@": "/kept%20;a=1,b@",
+		"/100%":           "/100%25",
+		"/q?x#y":          "/q%3Fx%23y",
+	} {
+		m, fsys := siteManifest(), siteFS()
+		m.Routes[1].Canonical = canonical
+		rec := get(t, m, fsys, "GET", "/p.md", nil)
+		wantHeader(t, rec, "Link", "<https://example.com"+want+`>; rel="canonical"`)
+	}
+}

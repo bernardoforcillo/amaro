@@ -22,7 +22,7 @@ const (
 	sourceTitle = searchDocs + "appearance/title-link"
 	sourceDesc  = searchDocs + "appearance/snippet"
 	sourceBot   = searchDocs + "crawling-indexing/googlebot"
-	sourceShape = "https://github.com/bernardoforcillo/amaro/addons/site/schema/site-manifest.v2.schema.json"
+	sourceShape = "https://raw.githubusercontent.com/bernardoforcillo/amaro/main/addons/site/schema/site-manifest.v2.schema.json"
 
 	defaultHTMLWeightLimit = 300 * 1024
 	sitemapFile            = "sitemap.xml"
@@ -100,16 +100,29 @@ func urlLost(in Input) []Finding {
 			continue
 		}
 		seen[p] = true
-		if served(p) || redirectKeeps(m, p, served) {
+		if served(p) {
 			continue
 		}
-		out = append(out, finding(p, "published before (%s) but is now neither served nor redirected to a page that is", in.Baseline.Source))
+		end, redirected, kept := redirectKeeps(m, p, served)
+		if kept {
+			continue
+		}
+		message := fmt.Sprintf("published before (%s) but is now neither served nor redirected to a page that is", in.Baseline.Source)
+		if r, ok := matchDynamic(m, end); ok && end != "" {
+			now := "now served only"
+			if redirected {
+				now = fmt.Sprintf("now redirected to %q, served only", end)
+			}
+			message = fmt.Sprintf("published before (%s) but is %s by dynamic route %q, which is noindex", in.Baseline.Source, now, r.Path)
+		}
+		out = append(out, Finding{Path: p, Message: message})
 	}
 	return out
 }
 
-// servedPaths returns whether this build answers a normalized path: with a
-// static route, an alternate, a dynamic route or a file.
+// servedPaths returns whether this build answers a normalized path with a page
+// that can be indexed: a static route, an alternate or a file. A dynamic route
+// does not count, since it is always served with noindex.
 func servedPaths(in Input) func(p string) bool {
 	m := in.Manifest
 	routes := routeTable(m, site.KindStatic)
@@ -123,44 +136,46 @@ func servedPaths(in Input) func(p string) bool {
 		if _, ok := lookupPath(m, routes, p); ok {
 			return true
 		}
-		if _, ok := matchDynamic(m, p); ok {
-			return true
-		}
 		_, ok := lookupPath(m, files, p)
 		return ok
 	}
 }
 
-// redirectKeeps follows the redirects from p and reports whether they end on a
-// served path or leave the site. A loop or an endless chain keeps nothing.
-func redirectKeeps(m *site.Manifest, p string, served func(string) bool) bool {
+// redirectKeeps follows the redirects from p. kept reports whether they end on
+// a served path or leave the site; a loop or an endless chain keeps nothing.
+// end is the last path reached, and redirected whether it is not p.
+func redirectKeeps(m *site.Manifest, p string, served func(string) bool) (end string, redirected, kept bool) {
 	cur := p
 	// Parameters can produce a new path on every hop, so bound the walk: a
 	// loop runs out of hops too.
 	for hops := 0; hops <= len(m.Redirects); hops++ {
 		next, _, ok := m.ResolveRedirect(cur)
 		if !ok {
-			return hops > 0 && served(cur)
+			return cur, hops > 0, hops > 0 && served(cur)
 		}
-		if cur, ok = localPath(m, next, true); !ok {
-			return true // moved to another host
+		local, ok := localPath(m, next, true)
+		if !ok {
+			return cur, true, true // moved to another host
 		}
+		cur = local
 	}
-	return false
+	return "", true, false
+}
+
+// trimSlash drops a trailing slash, "/" aside.
+func trimSlash(p string) string {
+	if p == "/" {
+		return p
+	}
+	return strings.TrimSuffix(p, "/")
 }
 
 // matchDynamic returns the first dynamic route whose pattern matches p. Like
 // the server, it ignores a trailing slash on both.
 func matchDynamic(m *site.Manifest, p string) (site.Route, bool) {
-	trim := func(s string) string {
-		if s == "/" {
-			return s
-		}
-		return strings.TrimSuffix(s, "/")
-	}
 	for _, r := range m.Routes {
 		if r.Kind == site.KindDynamic {
-			if _, ok := site.MatchPattern(trim(r.Path), trim(p)); ok {
+			if _, ok := site.MatchPattern(trimSlash(r.Path), trimSlash(p)); ok {
 				return r, true
 			}
 		}
@@ -269,6 +284,9 @@ func walkRedirects(m *site.Manifest) (chains, loops []Finding) {
 		}
 		inCycle := slices.ContainsFunc(cycle, func(p string) bool {
 			_, match := site.MatchPattern(r.From, p)
+			if !match && m.TrailingSlash == site.TrailingSlashIgnore {
+				_, match = site.MatchPattern(trimSlash(r.From), trimSlash(p))
+			}
 			return match
 		})
 		switch {
@@ -311,7 +329,7 @@ func redirectShadow(in Input) []Finding {
 			continue
 		}
 		for _, d := range m.Redirects {
-			if d.From == r.Path {
+			if trimSlash(d.From) == trimSlash(r.Path) {
 				out = append(out, finding(r.Path, "dynamic route is never served: it is redirected to %q", d.To))
 			}
 		}
@@ -434,6 +452,12 @@ func sitemapNoindex(in Input) []Finding {
 	}
 	m := in.Manifest
 	routes := routeTable(m, site.KindStatic, site.KindDynamic)
+	// An alternate is served with its route's noindex.
+	for _, r := range m.Routes {
+		for _, alt := range r.Alternates {
+			routes[site.NormalizePath(alt.Path, m.TrailingSlash)] = r
+		}
+	}
 	files := publicFiles(in)
 	var out []Finding
 	for _, loc := range locs {
@@ -444,7 +468,7 @@ func sitemapNoindex(in Input) []Finding {
 		p := site.NormalizePath(u.Path, m.TrailingSlash)
 		if r, ok := lookupPath(m, routes, p); ok {
 			if !r.Index {
-				out = append(out, finding(p, "sitemap lists %q, a route with index:false", loc))
+				out = append(out, finding(p, "sitemap lists %q, served with noindex by a route with index:false", loc))
 			}
 			continue
 		}

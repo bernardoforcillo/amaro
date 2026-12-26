@@ -35,7 +35,7 @@ type Options struct {
 // [Manifest.Validate] rules out.
 func Middleware(m *Manifest, opts Options) amaro.Middleware {
 	u, err := url.Parse(m.Origin)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Hostname() == "" {
 		panic(fmt.Sprintf("site: invalid manifest origin %q; call Validate", m.Origin))
 	}
 	scheme, originHost := u.Scheme, u.Host

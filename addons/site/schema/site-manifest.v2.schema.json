@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/bernardoforcillo/amaro/addons/site/schema/site-manifest.v2.schema.json",
+  "$id": "https://raw.githubusercontent.com/bernardoforcillo/amaro/main/addons/site/schema/site-manifest.v2.schema.json",
   "title": "Amaro site manifest v2",
   "type": "object",
   "additionalProperties": false,
@@ -11,7 +11,7 @@
     "version": { "const": 2 },
     "origin": {
       "type": "string",
-      "pattern": "^https?://[^/?#@\\s]+$",
+      "pattern": "^https?://([^/?#@\\s:\\[]|\\[[^/?#@\\s\\]]+\\])[^/?#@\\s]*$",
       "description": "Canonical origin: http or https, no user, path, query, fragment or trailing slash."
     },
     "trailingSlash": { "enum": ["never", "always", "ignore"], "default": "never" },
@@ -34,11 +34,11 @@
       "additionalProperties": false,
       "required": ["path", "file", "kind", "index"],
       "properties": {
-        "path": { "type": "string", "pattern": "^/" },
+        "path": { "type": "string", "pattern": "^/", "description": "Dynamic routes may use :name (one segment) and a final *name (rest)." },
         "file": { "type": "string", "description": "Relative file in the build, no '..'." },
         "kind": { "enum": ["static", "dynamic"] },
         "index": { "type": "boolean" },
-        "canonical": { "type": "string" },
+        "canonical": { "type": "string", "pattern": "^/", "description": "Normalized route path." },
         "lastmod": { "type": "string", "description": "YYYY-MM-DD or RFC 3339." },
         "alternates": { "type": "array", "items": { "$ref": "#/$defs/alternate" } },
         "headers": { "type": "object", "additionalProperties": { "type": "string" } },

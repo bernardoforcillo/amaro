@@ -14,7 +14,10 @@
 // [*ValidationError].
 //
 // [NormalizePath] is the single path normalization used for routes, redirects
-// and lookups, so the server and any checker agree on what a URL is.
+// and lookups, so the server and any checker agree on what a URL is. Under
+// trailingSlash "ignore", routes and redirect sources match with and without
+// the trailing slash. Under "always" the slash is added after a final *name
+// too, so a dynamic route is written "/files/*path/".
 //
 // [Register] serves a build on an amaro app: [Middleware] answers redirects and
 // URL normalization, and [Handler] serves the files with their SEO, caching and
@@ -51,6 +54,9 @@
 //
 // The first release has no previous one: leave --previous out, and the report
 // warns (baseline-unavailable) that url-lost was skipped.
+//
+// url-lost compares with static routes, alternates and files: a URL that only
+// a dynamic route still answers is lost, because it is served with noindex.
 //
 // The command exits with 0 without errors, 1 with errors and 2 when nothing
 // could be checked. See [github.com/bernardoforcillo/amaro/addons/site/check]

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://github.com/bernardoforcillo/amaro/addons/site/schema/site-manifest.v2.schema.json",
+  "$schema": "https://raw.githubusercontent.com/bernardoforcillo/amaro/main/addons/site/schema/site-manifest.v2.schema.json",
   "version": 2,
   "origin": "https://example.com",
   "trailingSlash": "never",
