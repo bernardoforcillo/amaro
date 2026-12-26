@@ -348,6 +348,13 @@ func TestLoadManifestCorrupt(t *testing.T) {
 	}
 }
 
+func TestLoadManifestNil(t *testing.T) {
+	m, err := vite.LoadManifest(nil)
+	if err == nil || m != nil {
+		t.Errorf("got %v, %v; want an error", m, err)
+	}
+}
+
 func TestDevServerIgnoresManifest(t *testing.T) {
 	devServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "vite dev: "+r.URL.Path)

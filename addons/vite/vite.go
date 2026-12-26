@@ -92,8 +92,12 @@ type Router interface {
 
 // LoadManifest reads and validates site-manifest.json at the root of dist, for
 // [Config.Manifest]. It returns nil and no error if the build has no manifest.
-// A manifest that cannot be read, parsed or validated is an error.
+// A nil dist, or a manifest that cannot be read, parsed or validated, is an
+// error.
 func LoadManifest(dist fs.FS) (*site.Manifest, error) {
+	if dist == nil {
+		return nil, errors.New("vite: LoadManifest: dist is nil")
+	}
 	m, err := site.Load(dist)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -118,7 +122,8 @@ func LoadManifest(dist fs.FS) (*site.Manifest, error) {
 // Dist, Site and the middlewares instead. That adds redirects, URL
 // normalization and security headers, and, on an r that has those methods,
 // also registers the two paths for POST, PUT, PATCH, DELETE and OPTIONS to
-// answer 405.
+// answer 405. The middlewares passed to Register do not see the redirects, 405
+// and health check responses that site's middleware answers itself.
 func Register(r Router, cfg Config, middlewares ...amaro.Middleware) error {
 	if cfg.DevServer == "" && cfg.Manifest != nil {
 		if cfg.Dist == nil {
