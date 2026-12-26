@@ -163,6 +163,32 @@ func TestCLIRepeatedPrevious(t *testing.T) {
 	}
 }
 
+// A build the server refuses would lose URLs, so build-files cites the source
+// of url-lost.
+func TestCLIBuildFilesSource(t *testing.T) {
+	dir := build(t, manifest(routes+`,{"path":"/x","file":"x.txt","kind":"static","index":false}`, ""))
+	_, out, errOut := exec("check", dir, "--format", "json")
+	var report check.Report
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("%v\n%s%s", err, out, errOut)
+	}
+	var want string
+	for _, rule := range check.DefaultRules() {
+		if rule.ID == "url-lost" {
+			want = rule.Source
+		}
+	}
+	for _, f := range report.Findings {
+		if f.Rule == "build-files" {
+			if want == "" || f.Source != want {
+				t.Errorf("source = %q, want that of url-lost %q", f.Source, want)
+			}
+			return
+		}
+	}
+	t.Errorf("no build-files finding:\n%s", out)
+}
+
 func TestCLIFormats(t *testing.T) {
 	dir := build(t, manifest(`{"path":"/","file":"index.html","kind":"static","index":true,"lastmod":"2026-03-04"}`, ""))
 	args := []string{"check", dir, "--build-date", "2026-03-04", "--html-weight-limit", "1"}

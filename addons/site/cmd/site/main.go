@@ -151,12 +151,22 @@ func checkBuild(ctx context.Context, o options) (check.Report, error) {
 			Rule:    buildFilesRule,
 			Level:   check.LevelError,
 			Message: "the server would not start: " + err.Error(),
-			Source:  rules[0].Source, // url-lost: these URLs would disappear
+			Source:  ruleSource(rules, "url-lost"), // these URLs would disappear
 		})
 	}
 	// Not rules of Run, which would overwrite their rule and level.
 	report.Findings = append(report.Findings, unavailable...)
 	return report, nil
+}
+
+// ruleSource returns the Source of the rule with the given ID, or "".
+func ruleSource(rules []check.Rule, id string) string {
+	for _, r := range rules {
+		if r.ID == id {
+			return r.Source
+		}
+	}
+	return ""
 }
 
 // writeReport writes the report where o says.
