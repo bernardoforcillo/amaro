@@ -260,7 +260,11 @@ func TestUrlLostKeptPaths(t *testing.T) {
 	about := page("/about")
 	about.Alternates = []site.Alternate{{Path: "/about.md", Type: "text/markdown"}}
 	routes := []site.Route{page("/"), about, {Path: "/u/:id", File: "u.html", Kind: site.KindDynamic}}
-	build := fstest.MapFS{"files/cv.pdf": {Data: []byte("pdf")}}
+	build := fstest.MapFS{}
+	for _, name := range []string{"index.html", "about.html", "about.html.br", "about.md", "u.html",
+		"files/cv.pdf", "files/cv.pdf.gz", "site-manifest.json"} {
+		build[name] = &fstest.MapFile{Data: []byte("x")}
+	}
 
 	tests := []struct {
 		name      string
@@ -276,6 +280,12 @@ func TestUrlLostKeptPaths(t *testing.T) {
 		{name: "d directory", old: "/files", lost: true},
 		{name: "d dot segments stay inside the build", old: "/../../files/cv.pdf"},
 		{name: "d missing file", old: "/files/gone.pdf", lost: true},
+		{name: "d route file behind a clean URL", old: "/about.html", lost: true},
+		{name: "d dynamic shell", old: "/u.html", lost: true},
+		{name: "d brotli sidecar", old: "/about.html.br", lost: true},
+		{name: "d gzip sidecar", old: "/files/cv.pdf.gz", lost: true},
+		{name: "d manifest is served", old: "/site-manifest.json"},
+		{name: "e to route file", old: "/old", redirects: []site.Redirect{redirect("/old", "https://example.com/about.html")}, lost: true},
 		{name: "e to static", old: "/old", redirects: []site.Redirect{redirect("/old", "/about")}},
 		{name: "e to alternate", old: "/old", redirects: []site.Redirect{redirect("/old", "/about.md")}},
 		{name: "e to dynamic", old: "/old/7", redirects: []site.Redirect{redirect("/old/:id", "/u/:id")}},

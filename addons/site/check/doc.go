@@ -30,9 +30,10 @@
 // followed; a redirect from a pattern to a literal target is. An absolute URL
 // on another host ends the chain.
 //
-// A baseline path is kept when it is a static route, an alternate, a match of a
-// dynamic route or a file of the build, or when its redirects end on one of
-// those or on another host.
+// url-lost keeps a baseline path that is a static route, an alternate, a match
+// of a dynamic route or a file the server serves by name (see
+// [site.Manifest.PublicFiles]), or whose redirects end on one of those. A
+// redirect to another host also keeps it: an external 301 is a deliberate move.
 //
 // The lastmod rules look at the routes that declare a lastmod and compare
 // calendar dates. The sitemap rules read sitemap.xml, and the sitemaps of the

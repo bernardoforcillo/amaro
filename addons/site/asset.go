@@ -7,8 +7,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -62,7 +63,6 @@ func (a *asset) etagFor(coding string) string {
 func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 	policy := m.TrailingSlash
 	index := make(map[string]*asset)
-	routeFile := map[string]bool{}
 	files := map[string]fs.DirEntry{}
 
 	err := fs.WalkDir(fsys, ".", func(name string, entry fs.DirEntry, err error) error {
@@ -96,7 +96,6 @@ func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 		if err != nil {
 			return nil, err
 		}
-		routeFile[file] = true
 		a = copyOf(a)
 		a.noindex = !r.Index || r.Kind == KindDynamic
 		if len(r.Headers) > 0 {
@@ -120,33 +119,55 @@ func buildIndex(fsys fs.FS, m *Manifest) (map[string]*asset, error) {
 			if err != nil {
 				return nil, err
 			}
-			routeFile[name] = true
 			b = copyOf(b)
 			b.link = "<" + m.Origin + canonical + `>; rel="canonical"`
 			index[NormalizePath(alt.Path, policy)] = b
 		}
 	}
 
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if routeFile[name] || isSidecar(name) {
-			continue
-		}
-		key := NormalizePath("/"+name, policy)
-		if _, taken := index[key]; taken {
-			continue
-		}
-		a, err := load(name)
+	public := m.PublicFiles(slices.Collect(maps.Keys(files)))
+	for _, key := range slices.Sorted(maps.Keys(public)) {
+		a, err := load(public[key])
 		if err != nil {
 			return nil, err
 		}
 		index[key] = a
 	}
 	return index, nil
+}
+
+// PublicFiles returns, keyed by URL path, the files of a build that [Handler]
+// serves by their own name. names are slash-separated file names inside the
+// build. Files that back a route or an alternate (dynamic shells included) are
+// served at that path only, and pre-compressed .br/.gz siblings never on their
+// own; a path taken by a route or an alternate is not given to a file. The
+// server and the check command both call it, so they cannot disagree.
+func (m *Manifest) PublicFiles(names []string) map[string]string {
+	policy := m.TrailingSlash
+	backing := map[string]bool{}
+	taken := map[string]bool{}
+	claim := func(urlPath, file string) {
+		backing[strings.TrimPrefix(path.Clean("/"+file), "/")] = true
+		taken[NormalizePath(urlPath, policy)] = true
+	}
+	for _, r := range m.Routes {
+		claim(r.Path, r.File)
+		for _, alt := range r.Alternates {
+			claim(alt.Path, alt.Path)
+		}
+	}
+
+	public := map[string]string{}
+	for _, name := range slices.Sorted(slices.Values(names)) {
+		if backing[name] || isSidecar(name) {
+			continue
+		}
+		key := NormalizePath("/"+name, policy)
+		if _, dup := public[key]; !dup && !taken[key] {
+			public[key] = name
+		}
+	}
+	return public
 }
 
 func isSidecar(name string) bool {

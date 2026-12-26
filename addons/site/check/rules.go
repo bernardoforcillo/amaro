@@ -72,9 +72,9 @@ func routeTable(m *site.Manifest, kinds ...string) map[string]site.Route {
 	return t
 }
 
-// lookupRoute finds a normalized path the way the server does: under "ignore"
-// a route answers with and without its trailing slash.
-func lookupRoute(m *site.Manifest, t map[string]site.Route, p string) (site.Route, bool) {
+// lookupPath finds a normalized path the way the server does: under "ignore"
+// a URL answers with and without its trailing slash.
+func lookupPath[V any](m *site.Manifest, t map[string]V, p string) (V, bool) {
 	r, ok := t[p]
 	if !ok && m.TrailingSlash == site.TrailingSlashIgnore && p != "/" {
 		if trimmed, had := strings.CutSuffix(p, "/"); had {
@@ -118,14 +118,16 @@ func servedPaths(in Input) func(p string) bool {
 			routes[site.NormalizePath(a.Path, m.TrailingSlash)] = r
 		}
 	}
+	files := publicFiles(in)
 	return func(p string) bool {
-		if _, ok := lookupRoute(m, routes, p); ok {
+		if _, ok := lookupPath(m, routes, p); ok {
 			return true
 		}
 		if _, ok := matchDynamic(m, p); ok {
 			return true
 		}
-		return isFile(in.Dist, p)
+		_, ok := lookupPath(m, files, p)
+		return ok
 	}
 }
 
@@ -166,15 +168,23 @@ func matchDynamic(m *site.Manifest, p string) (site.Route, bool) {
 	return site.Route{}, false
 }
 
-// isFile reports whether p names a regular file of the build. Cleaning the
-// rooted path keeps it inside dist.
-func isFile(dist fs.FS, p string) bool {
-	name := strings.TrimPrefix(path.Clean("/"+p), "/")
-	if dist == nil || !fs.ValidPath(name) {
-		return false
+// publicFiles is the server's own list of the files it serves by name. A build
+// that cannot be walked has none, so url-lost fails rather than passes.
+func publicFiles(in Input) map[string]string {
+	if in.Dist == nil {
+		return nil
 	}
-	info, err := fs.Stat(dist, name)
-	return err == nil && info.Mode().IsRegular()
+	var names []string
+	err := fs.WalkDir(in.Dist, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			names = append(names, name)
+		}
+		return err
+	})
+	if err != nil {
+		return nil
+	}
+	return in.Manifest.PublicFiles(names)
 }
 
 // isPattern reports whether a path has ":name" or "*name" segments.
@@ -330,7 +340,7 @@ func canonicalTarget(in Input) []Finding {
 			bad("points to a redirect")
 			continue
 		}
-		switch target, ok := lookupRoute(m, static, p); {
+		switch target, ok := lookupPath(m, static, p); {
 		case !ok:
 			bad("points to a missing route")
 		case !target.Index:
@@ -424,6 +434,7 @@ func sitemapNoindex(in Input) []Finding {
 	}
 	m := in.Manifest
 	routes := routeTable(m, site.KindStatic, site.KindDynamic)
+	files := publicFiles(in)
 	var out []Finding
 	for _, loc := range locs {
 		u, err := url.Parse(loc)
@@ -431,14 +442,14 @@ func sitemapNoindex(in Input) []Finding {
 			continue
 		}
 		p := site.NormalizePath(u.Path, m.TrailingSlash)
-		if r, ok := lookupRoute(m, routes, p); ok {
+		if r, ok := lookupPath(m, routes, p); ok {
 			if !r.Index {
 				out = append(out, finding(p, "sitemap lists %q, a route with index:false", loc))
 			}
 			continue
 		}
 		// A file of the build wins over a dynamic route.
-		if isFile(in.Dist, p) {
+		if _, ok := lookupPath(m, files, p); ok {
 			continue
 		}
 		if r, ok := matchDynamic(m, p); ok {
