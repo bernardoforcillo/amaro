@@ -45,7 +45,7 @@ func (e *BaselineError) Unwrap() error { return e.Err }
 //
 // The paths are decoded, normalized without trailing slash, sorted and unique.
 // A sitemap URL on a host other than the one of origin or one of aliasHosts is
-// ignored.
+// ignored; a ref whose sitemaps list URLs and none on those hosts does not load.
 //
 // Without refs there is nothing to load and both results are nil. When no ref
 // loads, the baseline is nil, so url-lost is skipped, and there is one
@@ -58,9 +58,10 @@ func LoadBaseline(ctx context.Context, refs []string, origin string, aliasHosts 
 	if client == nil {
 		client = &http.Client{}
 	}
-	l := baselineLoader{client: client, hosts: map[string]bool{}}
+	l := baselineLoader{client: client, origin: origin, hosts: map[string]bool{}}
 	if u, err := url.Parse(origin); err == nil && u.Host != "" {
-		l.hosts[hostKey(u)] = true
+		l.origin = hostKey(u)
+		l.hosts[l.origin] = true
 	}
 	for _, a := range aliasHosts {
 		l.hosts[hostKey(&url.URL{Host: a})] = true
@@ -100,6 +101,7 @@ func hostKey(u *url.URL) string {
 
 type baselineLoader struct {
 	client *http.Client
+	origin string          // the origin's host
 	hosts  map[string]bool // the origin's and its aliases'
 }
 
@@ -131,17 +133,20 @@ func (l baselineLoader) load(ctx context.Context, ref string) ([]string, error) 
 		return nil, err
 	}
 	if doc.XMLName.Local == "urlset" {
-		return l.sitemapPaths(nil, doc), nil
+		var found listedURLs
+		l.add(&found, doc)
+		return l.result(found)
 	}
 
-	var paths []string
+	var found listedURLs
 	for _, s := range doc.Sitemaps {
 		child, ok, err := l.childRef(ref, strings.TrimSpace(s.Loc))
 		if err != nil {
 			return nil, err
 		}
 		if !ok {
-			continue // its URLs are on another host
+			found.ignore(strings.TrimSpace(s.Loc)) // its URLs are on another host
+			continue
 		}
 		data, err := l.read(ctx, child)
 		if err != nil {
@@ -154,9 +159,9 @@ func (l baselineLoader) load(ctx context.Context, ref string) ([]string, error) 
 		if err != nil {
 			return nil, fmt.Errorf("sitemap %s: %w", child, err)
 		}
-		paths = l.sitemapPaths(paths, d)
+		l.add(&found, d)
 	}
-	return paths, nil
+	return l.result(found)
 }
 
 func isHTTP(ref string) bool {
@@ -264,18 +269,47 @@ func parseSitemap(data []byte) (sitemapDocument, error) {
 	return d, nil
 }
 
-// sitemapPaths appends the paths of the URLs of d that are on this site.
-func (l baselineLoader) sitemapPaths(paths []string, d sitemapDocument) []string {
+// listedURLs is what one ref's sitemaps have listed so far.
+type listedURLs struct {
+	paths   []string // of the URLs on this site
+	ignored bool     // whether any URL was left out
+	host    string   // the host of one left out, if it has one
+}
+
+func (s *listedURLs) ignore(loc string) {
+	s.ignored = true
+	if u, err := url.Parse(loc); err == nil && s.host == "" {
+		s.host = u.Host
+	}
+}
+
+// add collects the URLs of d.
+func (l baselineLoader) add(found *listedURLs, d sitemapDocument) {
 	for _, e := range d.URLs {
 		loc := strings.TrimSpace(e.Loc)
+		if loc == "" {
+			continue
+		}
 		u, err := url.Parse(loc)
-		if err != nil || loc == "" || u.Opaque != "" || (u.Host != "" && !l.hosts[hostKey(u)]) {
+		if err != nil || u.Opaque != "" || (u.Host != "" && !l.hosts[hostKey(u)]) {
+			found.ignore(loc)
 			continue
 		}
 		// u.Path is decoded and has neither query nor fragment.
-		paths = append(paths, site.NormalizePath(u.Path, site.TrailingSlashNever))
+		found.paths = append(found.paths, site.NormalizePath(u.Path, site.TrailingSlashNever))
 	}
-	return paths
+}
+
+// result fails when URLs were listed and none is on this site: an empty
+// baseline would let url-lost pass without having looked at anything.
+func (l baselineLoader) result(found listedURLs) ([]string, error) {
+	if len(found.paths) > 0 || !found.ignored {
+		return found.paths, nil
+	}
+	if found.host == "" {
+		return nil, fmt.Errorf("no URLs on origin %s", l.origin)
+	}
+	return nil, fmt.Errorf("no URLs on origin %s, but some on %s", l.origin, found.host)
 }
 
 // baselinePath normalizes a route path of a manifest. url-lost applies the

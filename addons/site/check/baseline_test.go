@@ -248,3 +248,38 @@ func TestBaselineError(t *testing.T) {
 		t.Errorf("got %q", err)
 	}
 }
+
+func TestBaselineForeignHostsOnlyFails(t *testing.T) {
+	s := serve(t, map[string]string{
+		"/foreign.xml":       urlset("https://cdn.example.net/a", "https://cdn.example.net/b"),
+		"/foreign-index.xml": sitemapIndex("https://cdn.example.net/one.xml"),
+		"/foreign-child.xml": sitemapIndex("/foreign.xml"),
+		"/empty.xml":         urlset(),
+		"/empty-index.xml":   sitemapIndex(),
+		"/empty.json":        `{"version":2,"origin":"https://example.com","routes":[]}`,
+		"/good.xml":          urlset("https://example.com/a"),
+	})
+	for _, p := range []string{"/foreign.xml", "/foreign-index.xml", "/foreign-child.xml"} {
+		b, findings := load(t, nil, s.URL+p)
+		if b != nil || len(findings) != 1 {
+			t.Errorf("%s: baseline %+v, findings %+v", p, b, findings)
+			continue
+		}
+		for _, want := range []string{"no URLs on origin example.com", "cdn.example.net"} {
+			if !strings.Contains(findings[0].Message, want) {
+				t.Errorf("%s: message %q lacks %q", p, findings[0].Message, want)
+			}
+		}
+	}
+
+	good := s.URL + "/good.xml"
+	if b, findings := load(t, nil, s.URL+"/foreign.xml", good); b == nil || b.Source != good || len(findings) != 0 {
+		t.Errorf("next ref: baseline %+v, findings %+v", b, findings)
+	}
+
+	for _, p := range []string{"/empty.xml", "/empty-index.xml", "/empty.json"} {
+		if b, findings := load(t, nil, s.URL+p, good); b == nil || b.Source != s.URL+p || len(b.Paths) != 0 || len(findings) != 0 {
+			t.Errorf("%s: baseline %+v, findings %+v", p, b, findings)
+		}
+	}
+}
