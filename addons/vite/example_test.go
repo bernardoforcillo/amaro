@@ -56,3 +56,43 @@ func ExampleRegister() {
 	// /assets/missing.js     404 ""
 	// /api/typo (fetch)      404
 }
+
+// A build with a site-manifest.json is served as a static site: its redirects
+// apply and there is no single-page fallback. Load the manifest yourself and
+// set Config.Manifest; a build without the file yields nil, which keeps the
+// behaviour of ExampleRegister.
+func ExampleLoadManifest() {
+	build := fstest.MapFS{
+		"index.html": {Data: []byte("<!doctype html><p>home</p>")},
+		"site-manifest.json": {Data: []byte(`{
+			"version": 2,
+			"origin": "https://example.com",
+			"generatedAt": "2026-01-02T03:04:05Z",
+			"routes": [{"path": "/", "file": "index.html", "kind": "static", "index": true}],
+			"redirects": [{"from": "/home", "to": "/"}]
+		}`)},
+	}
+
+	manifest, err := vite.LoadManifest(build)
+	if err != nil {
+		fmt.Println(err) // a corrupt manifest: do not start
+		return
+	}
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	if err := vite.Register(app, vite.Config{Dist: build, Manifest: manifest}); err != nil {
+		fmt.Println(err)
+		return
+	}
+
+	for _, path := range []string{"/", "/home", "/users/42"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Accept", "text/html")
+		app.ServeHTTP(w, req)
+		fmt.Printf("%-9s %d %q\n", path, w.Code, w.Header().Get("Location"))
+	}
+	// Output:
+	// /         200 ""
+	// /home     301 "/"
+	// /users/42 404 ""
+}

@@ -19,6 +19,17 @@
 // Unknown paths get the app's index.html only for page loads (requests that
 // accept text/html, as browser navigations do); fetch and API clients get a
 // 404, so a mistyped API path is never answered with the app's HTML.
+//
+// A build that carries a site-manifest.json can instead be served as a static
+// site by addons/site, with its redirects, SEO headers and real 404s. This is
+// opt-in: load the manifest with [LoadManifest] and set [Config.Manifest].
+// Register and Handler never read the file on their own.
+//
+//	manifest, err := vite.LoadManifest(sub) // nil if the build has none
+//	if err != nil {
+//		log.Fatal(err) // corrupt manifest: do not start without its redirects
+//	}
+//	vite.Register(app, vite.Config{Dist: sub, Manifest: manifest})
 package vite
 
 import (
@@ -32,6 +43,7 @@ import (
 	"strings"
 
 	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/addons/site"
 )
 
 // Config configures [Register] and [Handler].
@@ -50,8 +62,18 @@ type Config struct {
 
 	// AssetsDir is the folder under Dist holding Vite's content-hashed
 	// files, which are cached for a year. Default "assets" (Vite's
-	// build.assetsDir default).
+	// build.assetsDir default). Ignored with Manifest, where addons/site
+	// caches the files under "assets/".
 	AssetsDir string
+
+	// Manifest, when set and DevServer is empty, serves Dist with addons/site
+	// as the manifest describes, with no single-page fallback. Get it from
+	// [LoadManifest]; Dist is required.
+	Manifest *site.Manifest
+
+	// Site configures addons/site (HSTS, health check, https redirect). It
+	// is only used with Manifest, by Register.
+	Site site.Options
 }
 
 const (
@@ -59,11 +81,27 @@ const (
 	cacheRevalidate = "no-cache"
 )
 
+var errNoDist = errors.New("vite: Config.Dist is required when DevServer is not set")
+
 // Router is the part of a route registry that [Register] needs. It is
 // satisfied by *amaro.App and *amaro.Group.
 type Router interface {
 	GET(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error
 	HEAD(path string, handler amaro.Handler, middlewares ...amaro.Middleware) error
+}
+
+// LoadManifest reads and validates site-manifest.json at the root of dist, for
+// [Config.Manifest]. It returns nil and no error if the build has no manifest.
+// A manifest that cannot be read, parsed or validated is an error.
+func LoadManifest(dist fs.FS) (*site.Manifest, error) {
+	m, err := site.Load(dist)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("vite: %w", err)
+	}
+	return m, nil
 }
 
 // Register builds the frontend handler with [Handler] and registers it on r
@@ -75,7 +113,19 @@ type Router interface {
 //
 // See [Handler] for what is served. Only GET and HEAD are registered, so
 // other methods on unmatched paths still get the router's 404 or 405.
+//
+// With Manifest set and DevServer empty, Register is [site.Register] with
+// Dist, Site and the middlewares instead. That adds redirects, URL
+// normalization and security headers, and, on an r that has those methods,
+// also registers the two paths for POST, PUT, PATCH, DELETE and OPTIONS to
+// answer 405.
 func Register(r Router, cfg Config, middlewares ...amaro.Middleware) error {
+	if cfg.DevServer == "" && cfg.Manifest != nil {
+		if cfg.Dist == nil {
+			return errNoDist
+		}
+		return site.Register(r, cfg.Manifest, cfg.Dist, cfg.Site, middlewares...)
+	}
 	h, err := Handler(cfg)
 	if err != nil {
 		return err
@@ -101,6 +151,11 @@ func Register(r Router, cfg Config, middlewares ...amaro.Middleware) error {
 // X-Forwarded-For, -Host and -Proto are set. It returns an error if
 // DevServer is not an absolute URL with a scheme and host.
 //
+// Otherwise, with Manifest set, it is [site.Handler] for Manifest and Dist:
+// the manifest must be valid, as LoadManifest returns it, and the handler
+// does not redirect, check the method or apply Site. Use Register, or
+// site.Middleware, for that.
+//
 // Otherwise it serves the build in Dist, and returns an error if Dist is nil
 // or has no index.html. The request path is cleaned, so ".." cannot escape
 // Dist. For each request:
@@ -125,7 +180,10 @@ func Handler(cfg Config) (amaro.Handler, error) {
 		return devProxy(cfg.DevServer)
 	}
 	if cfg.Dist == nil {
-		return nil, errors.New("vite: Config.Dist is required when DevServer is not set")
+		return nil, errNoDist
+	}
+	if cfg.Manifest != nil {
+		return site.Handler(cfg.Manifest, cfg.Dist)
 	}
 	if _, err := fs.Stat(cfg.Dist, "index.html"); err != nil {
 		return nil, fmt.Errorf("vite: Dist has no index.html (run `vite build` first): %w", err)

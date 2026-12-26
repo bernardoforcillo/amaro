@@ -3,6 +3,7 @@ package vite_test
 import (
 	"bufio"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"testing/fstest"
 
 	"github.com/bernardoforcillo/amaro"
+	"github.com/bernardoforcillo/amaro/addons/site"
 	"github.com/bernardoforcillo/amaro/addons/vite"
 	"github.com/bernardoforcillo/amaro/middlewares"
 	"github.com/bernardoforcillo/amaro/routers"
@@ -229,5 +231,145 @@ func TestDevServerProxy(t *testing.T) {
 	// After a 101 the connection carries the upgraded protocol, not a body.
 	if got, _ := io.ReadAll(io.LimitReader(br, 9)); string(got) != "hmr-ready" {
 		t.Fatalf("upgraded stream: got %q", got)
+	}
+}
+
+// siteBuild is a build that carries a site manifest.
+var siteBuild = fstest.MapFS{
+	"index.html": {Data: []byte("<!doctype html><p>home</p>")},
+	"new.html":   {Data: []byte("<!doctype html><p>new</p>")},
+	"site-manifest.json": {Data: []byte(`{
+		"version": 2,
+		"origin": "https://example.com",
+		"generatedAt": "2026-01-02T03:04:05Z",
+		"routes": [
+			{"path": "/", "file": "index.html", "kind": "static", "index": true},
+			{"path": "/new", "file": "new.html", "kind": "static", "index": true}
+		],
+		"redirects": [{"from": "/old", "to": "/new"}]
+	}`)},
+}
+
+func loadManifest(t *testing.T, dist fs.FS) *site.Manifest {
+	t.Helper()
+	m, err := vite.LoadManifest(dist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestViteDelegatesToSiteWithManifest(t *testing.T) {
+	m := loadManifest(t, siteBuild)
+	if m == nil {
+		t.Fatal("LoadManifest returned no manifest")
+	}
+	app := newApp(t, vite.Config{Dist: siteBuild, Manifest: m, Site: site.Options{HealthPath: "/healthz"}})
+
+	if w := get(app, "/old?utm=x"); w.Code != 301 || w.Header().Get("Location") != "/new?utm=x" {
+		t.Errorf("/old: got %d Location=%q, want the manifest redirect", w.Code, w.Header().Get("Location"))
+	}
+	if w := get(app, "/new"); w.Code != 200 || !strings.Contains(w.Body.String(), "<p>new</p>") {
+		t.Errorf("/new: got %d %q", w.Code, w.Body.String())
+	}
+	// No SPA fallback: an unknown page load is a real 404.
+	if w := get(app, "/about"); w.Code != 404 || strings.Contains(w.Body.String(), "<p>home</p>") {
+		t.Errorf("/about: got %d %q, want a 404 without the app", w.Code, w.Body.String())
+	}
+	if w := get(app, "/healthz"); w.Code != 200 || w.Body.String() != "ok" {
+		t.Errorf("/healthz: got %d %q, want Config.Site to apply", w.Code, w.Body.String())
+	}
+	if w := get(app, "/api/hello"); w.Body.String() != "api" {
+		t.Errorf("/api/hello: got %q", w.Body.String())
+	}
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest("POST", "/new", nil))
+	if w.Code != 405 {
+		t.Errorf("POST /new: got %d, want 405", w.Code)
+	}
+}
+
+func TestRegisterMiddlewaresWithManifest(t *testing.T) {
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	mw := func(next amaro.Handler) amaro.Handler {
+		return func(c *amaro.Context) error {
+			c.SetHeader("X-Mw", "1")
+			return next(c)
+		}
+	}
+	if err := vite.Register(app, vite.Config{Dist: siteBuild, Manifest: loadManifest(t, siteBuild)}, mw); err != nil {
+		t.Fatal(err)
+	}
+	if w := get(app, "/new"); w.Header().Get("X-Mw") != "1" {
+		t.Error("middleware not applied")
+	}
+}
+
+func TestHandlerWithManifest(t *testing.T) {
+	h, err := vite.Handler(vite.Config{Dist: siteBuild, Manifest: loadManifest(t, siteBuild)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	app.GET("/*path", h)
+	if w := get(app, "/about"); w.Code != 404 {
+		t.Errorf("/about: got %d, want 404", w.Code)
+	}
+
+	cfg := vite.Config{Manifest: loadManifest(t, siteBuild)}
+	if _, err := vite.Handler(cfg); err == nil {
+		t.Error("Handler: expected an error for a manifest without Dist")
+	}
+	if err := vite.Register(app, cfg); err == nil {
+		t.Error("Register: expected an error for a manifest without Dist")
+	}
+}
+
+func TestViteWithoutManifestUnchanged(t *testing.T) {
+	m := loadManifest(t, dist)
+	if m != nil {
+		t.Fatalf("LoadManifest without a manifest: got %+v, want nil", m)
+	}
+	app := newApp(t, vite.Config{Dist: dist, Manifest: m})
+	if w := get(app, "/about"); w.Code != 200 || !strings.HasPrefix(w.Body.String(), "<!doctype html>") {
+		t.Errorf("/about: got %d %q, want the SPA fallback", w.Code, w.Body.String())
+	}
+}
+
+func TestLoadManifestCorrupt(t *testing.T) {
+	for name, data := range map[string]string{
+		"not JSON": "{",
+		"invalid":  `{"version": 1}`,
+	} {
+		m, err := vite.LoadManifest(fstest.MapFS{"site-manifest.json": {Data: []byte(data)}})
+		if err == nil || m != nil || !strings.Contains(err.Error(), "site-manifest.json") {
+			t.Errorf("%s: got %v, %v; want an error naming the file", name, m, err)
+		}
+	}
+}
+
+func TestDevServerIgnoresManifest(t *testing.T) {
+	devServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "vite dev: "+r.URL.Path)
+	}))
+	defer devServer.Close()
+
+	app := amaro.New(amaro.WithRouter(routers.NewTrieRouter()))
+	cfg := vite.Config{DevServer: devServer.URL, Dist: siteBuild, Manifest: loadManifest(t, siteBuild)}
+	if err := vite.Register(app, cfg); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(app)
+	defer srv.Close()
+	for _, p := range []string{"/old", "/about"} {
+		resp, err := http.Get(srv.URL + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if string(body) != "vite dev: "+p {
+			t.Errorf("%s: got %d %q, want the dev server's answer", p, resp.StatusCode, body)
+		}
 	}
 }
