@@ -4,7 +4,8 @@
   "title": "Amaro site manifest v2",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "origin", "generatedAt", "routes"],
+  "$comment": "\"required\" lists only what Manifest.Validate rejects when missing. A build should still write generatedAt, routes and each route's index.",
+  "required": ["version", "origin"],
   "properties": {
     "$schema": { "type": "string" },
     "version": { "const": 2 },
@@ -14,7 +15,14 @@
       "description": "Canonical origin: http or https, no path, no trailing slash."
     },
     "trailingSlash": { "enum": ["never", "always", "ignore"], "default": "never" },
-    "aliasHosts": { "type": "array", "items": { "type": "string" } },
+    "aliasHosts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*\\.?$",
+        "description": "Bare hostname, optionally with a trailing dot: no scheme, port, path or user."
+      }
+    },
     "generatedAt": { "type": "string", "format": "date-time" },
     "routes": { "type": "array", "items": { "$ref": "#/$defs/route" } },
     "redirects": { "type": "array", "items": { "$ref": "#/$defs/redirect" } },
@@ -24,7 +32,7 @@
     "route": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "file", "kind", "index"],
+      "required": ["path", "file", "kind"],
       "properties": {
         "path": { "type": "string", "pattern": "^/" },
         "file": { "type": "string", "description": "Relative file in the build, no '..'." },
@@ -40,7 +48,6 @@
     "alternate": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["path", "type"],
       "properties": {
         "path": { "type": "string" },
         "type": { "type": "string" }
@@ -68,7 +75,6 @@
     "script": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["type", "children"],
       "properties": {
         "type": { "type": "string" },
         "children": { "type": "string" }

@@ -3,8 +3,10 @@ package site
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -267,6 +269,62 @@ func TestSchemaMatchesTypes(t *testing.T) {
 		got, want := schemaProps(t, c.node), jsonTags(c.typ)
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: schema properties %v != struct tags %v", c.name, got, want)
+		}
+	}
+}
+
+// The schema and Validate must not disagree on what is required or on what an
+// alias host looks like.
+func TestSchemaMatchesValidate(t *testing.T) {
+	type object struct {
+		Required []string `json:"required"`
+	}
+	var schema struct {
+		object
+		Properties struct {
+			AliasHosts struct {
+				Items struct {
+					Pattern string `json:"pattern"`
+				} `json:"items"`
+			} `json:"aliasHosts"`
+		} `json:"properties"`
+		Defs map[string]object `json:"$defs"`
+	}
+	if err := json.Unmarshal(Schema(), &schema); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"manifest": "version origin", "route": "path file kind", "redirect": "from to",
+		"alternate": "", "head": "", "script": "",
+	} {
+		required := schema.Defs[name].Required
+		if name == "manifest" {
+			required = schema.Required
+		}
+		if got := strings.Join(required, " "); got != want {
+			t.Errorf("%s: required = %q, want %q", name, got, want)
+		}
+	}
+	minimal := `{"version":2,"origin":"https://example.com"%s}`
+	for _, extra := range []string{"", `,"routes":[{"path":"/","file":"index.html","kind":"static"}],"redirects":[{"from":"/a","to":"/"}]`} {
+		if _, err := Parse([]byte(fmt.Sprintf(minimal, extra))); err != nil {
+			t.Errorf("Validate rejects what the schema requires only: %v", err)
+		}
+	}
+
+	pattern := schema.Properties.AliasHosts.Items.Pattern
+	if pattern == "" {
+		t.Fatal("aliasHosts items have no pattern")
+	}
+	re := regexp.MustCompile(pattern)
+	for _, host := range []string{
+		"example.org", "WWW.Example.ORG", "www.example.org.", "192.0.2.1", "my_host", "a-b",
+		"", ".", "..", "example.org..", ".example.org", "www..example.org", " example.org", "example.org\n",
+		"https://example.org", "example.org:443", "example.org/", "user@example.org", "*.example.org",
+		"[2001:db8::1]", "caf\u00e9.example",
+	} {
+		if got, want := re.MatchString(host), isBareHost(host); got != want {
+			t.Errorf("%q: schema pattern matches = %v, Validate accepts = %v", host, got, want)
 		}
 	}
 }
